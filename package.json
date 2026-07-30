@@ -1,0 +1,27 @@
+{
+  "name": "districache",
+  "version": "1.0.0",
+  "description": "Distributed in-memory key-value cache - Phase 1 Single Node",
+  "main": "node/server.js",
+  "scripts": {
+    "start": "node node/server.js",
+    "test": "jest",
+    "bench": "node bench/bench.js"
+  },
+  "keywords": [
+    "cache",
+    "lru",
+    "ttl",
+    "redis",
+    "distributed"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "supertest": "^7.0.0"
+  }
+}
