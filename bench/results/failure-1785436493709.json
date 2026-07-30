@@ -1,0 +1,217 @@
+{
+  "system": "DistriCache Failure Window Analysis",
+  "timestamp": "2026-07-30T18:34:53.709Z",
+  "bucketMs": 500,
+  "killTimeSec": 3.5,
+  "buckets": [
+    {
+      "bucketIndex": 0,
+      "timeWindow": "0.0s - 0.5s",
+      "elapsedSec": 0.51,
+      "eventNote": "Normal Cluster",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.73,
+      "p99LatencyMs": 4.66,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 1,
+      "timeWindow": "0.5s - 1.0s",
+      "elapsedSec": 1.01,
+      "eventNote": "Normal Cluster",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.71,
+      "p99LatencyMs": 3.43,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 2,
+      "timeWindow": "1.0s - 1.5s",
+      "elapsedSec": 1.51,
+      "eventNote": "Normal Cluster",
+      "opsCount": 37,
+      "opsPerSec": 74,
+      "avgLatencyMs": 1.83,
+      "p99LatencyMs": 4.62,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 3,
+      "timeWindow": "1.5s - 2.0s",
+      "elapsedSec": 2.02,
+      "eventNote": "Normal Cluster",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.55,
+      "p99LatencyMs": 3.41,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 4,
+      "timeWindow": "2.0s - 2.5s",
+      "elapsedSec": 2.52,
+      "eventNote": "Normal Cluster",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.65,
+      "p99LatencyMs": 3.34,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 5,
+      "timeWindow": "2.5s - 3.0s",
+      "elapsedSec": 3.03,
+      "eventNote": "Normal Cluster",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.68,
+      "p99LatencyMs": 4.45,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 6,
+      "timeWindow": "3.0s - 3.5s",
+      "elapsedSec": 3.53,
+      "eventNote": "NODE-1 KILLED!",
+      "opsCount": 33,
+      "opsPerSec": 66,
+      "avgLatencyMs": 1.74,
+      "p99LatencyMs": 8.16,
+      "errors": 1
+    },
+    {
+      "bucketIndex": 7,
+      "timeWindow": "3.5s - 4.0s",
+      "elapsedSec": 4.04,
+      "eventNote": "Detection Window (Missed HBs)",
+      "opsCount": 34,
+      "opsPerSec": 68,
+      "avgLatencyMs": 2.12,
+      "p99LatencyMs": 6.89,
+      "errors": 2
+    },
+    {
+      "bucketIndex": 8,
+      "timeWindow": "4.0s - 4.5s",
+      "elapsedSec": 4.54,
+      "eventNote": "Detection Window (Missed HBs)",
+      "opsCount": 33,
+      "opsPerSec": 66,
+      "avgLatencyMs": 2.26,
+      "p99LatencyMs": 5.37,
+      "errors": 1
+    },
+    {
+      "bucketIndex": 9,
+      "timeWindow": "4.5s - 5.0s",
+      "elapsedSec": 5.04,
+      "eventNote": "Detection Window (Missed HBs)",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 2.07,
+      "p99LatencyMs": 4.75,
+      "errors": 4
+    },
+    {
+      "bucketIndex": 10,
+      "timeWindow": "5.0s - 5.5s",
+      "elapsedSec": 5.54,
+      "eventNote": "Detection Window (Missed HBs)",
+      "opsCount": 33,
+      "opsPerSec": 66,
+      "avgLatencyMs": 2.04,
+      "p99LatencyMs": 5.7,
+      "errors": 2
+    },
+    {
+      "bucketIndex": 11,
+      "timeWindow": "5.5s - 6.0s",
+      "elapsedSec": 6.04,
+      "eventNote": "Detection Window (Missed HBs)",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 2.07,
+      "p99LatencyMs": 4.36,
+      "errors": 4
+    },
+    {
+      "bucketIndex": 12,
+      "timeWindow": "6.0s - 6.5s",
+      "elapsedSec": 6.55,
+      "eventNote": "Detection Window (Missed HBs)",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 2.54,
+      "p99LatencyMs": 6.83,
+      "errors": 2
+    },
+    {
+      "bucketIndex": 13,
+      "timeWindow": "6.6s - 7.1s",
+      "elapsedSec": 7.05,
+      "eventNote": "Topology Recovered",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.69,
+      "p99LatencyMs": 4.04,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 14,
+      "timeWindow": "7.1s - 7.6s",
+      "elapsedSec": 7.56,
+      "eventNote": "Topology Recovered",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.74,
+      "p99LatencyMs": 4.87,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 15,
+      "timeWindow": "7.6s - 8.1s",
+      "elapsedSec": 8.07,
+      "eventNote": "Topology Recovered",
+      "opsCount": 33,
+      "opsPerSec": 66,
+      "avgLatencyMs": 1.37,
+      "p99LatencyMs": 3.64,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 16,
+      "timeWindow": "8.1s - 8.6s",
+      "elapsedSec": 8.58,
+      "eventNote": "Topology Recovered",
+      "opsCount": 33,
+      "opsPerSec": 66,
+      "avgLatencyMs": 1.76,
+      "p99LatencyMs": 4.26,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 17,
+      "timeWindow": "8.6s - 9.1s",
+      "elapsedSec": 9.09,
+      "eventNote": "Topology Recovered",
+      "opsCount": 32,
+      "opsPerSec": 64,
+      "avgLatencyMs": 1.52,
+      "p99LatencyMs": 3.12,
+      "errors": 0
+    },
+    {
+      "bucketIndex": 18,
+      "timeWindow": "9.1s - 9.6s",
+      "elapsedSec": 9.59,
+      "eventNote": "Topology Recovered",
+      "opsCount": 34,
+      "opsPerSec": 68,
+      "avgLatencyMs": 1.81,
+      "p99LatencyMs": 4.58,
+      "errors": 0
+    }
+  ]
+}

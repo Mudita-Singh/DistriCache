@@ -1,0 +1,17 @@
+{
+  "system": "Redis 7 (Single-Node Baseline)",
+  "timestamp": "2026-07-30T18:34:13.867Z",
+  "totalOps": 20000,
+  "durationSec": 0.58,
+  "throughputOpsSec": 34240,
+  "latenciesMs": {
+    "min": 0.019,
+    "avg": 0.029,
+    "p50": 0.023,
+    "p95": 0.046,
+    "p99": 0.137,
+    "max": 3.088
+  },
+  "errorCount": 0,
+  "errorRatePct": 0
+}

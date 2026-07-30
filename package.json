@@ -1,14 +1,18 @@
 {
   "name": "districache",
-  "version": "4.0.0",
-  "description": "Distributed in-memory key-value cache - Phase 4 Proactive Failure Detection & Rebalancing",
+  "version": "5.0.0",
+  "description": "Distributed in-memory key-value cache - Phase 5 Benchmarks & Redis Baseline",
   "main": "node/server.js",
   "scripts": {
     "start": "node node/server.js",
     "coordinator": "node coordinator/coordinator.js",
     "test": "jest",
     "bench": "node bench/bench.js",
+    "bench:districache": "node bench/bench-districache.js",
+    "bench:redis": "node bench/bench-redis.js",
+    "bench:failure": "node bench/bench-failure.js",
     "bench:rebalance": "node bench/rebalance-bench.js",
+    "bench:report": "node bench/report.js",
     "demo": "node demo/kill-node-demo.js",
     "demo:flapping": "node demo/flapping-demo.js"
   },
@@ -19,13 +23,15 @@
     "consistent-hashing",
     "replication",
     "heartbeat",
-    "failure-detection",
+    "benchmark",
+    "redis",
     "distributed"
   ],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "ioredis": "^5.4.1"
   },
   "devDependencies": {
     "jest": "^29.7.0",

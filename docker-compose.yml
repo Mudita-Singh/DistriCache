@@ -1,6 +1,13 @@
 version: '3.8'
 
 services:
+  redis:
+    image: redis:7-alpine
+    container_name: districache-redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+
   coordinator:
     build: .
     container_name: districache-coordinator
