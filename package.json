@@ -1,7 +1,7 @@
 {
   "name": "districache",
-  "version": "3.0.0",
-  "description": "Distributed in-memory key-value cache - Phase 3 Replication & Failover",
+  "version": "4.0.0",
+  "description": "Distributed in-memory key-value cache - Phase 4 Proactive Failure Detection & Rebalancing",
   "main": "node/server.js",
   "scripts": {
     "start": "node node/server.js",
@@ -9,7 +9,8 @@
     "test": "jest",
     "bench": "node bench/bench.js",
     "bench:rebalance": "node bench/rebalance-bench.js",
-    "demo": "node demo/kill-node-demo.js"
+    "demo": "node demo/kill-node-demo.js",
+    "demo:flapping": "node demo/flapping-demo.js"
   },
   "keywords": [
     "cache",
@@ -17,7 +18,8 @@
     "ttl",
     "consistent-hashing",
     "replication",
-    "failover",
+    "heartbeat",
+    "failure-detection",
     "distributed"
   ],
   "author": "",

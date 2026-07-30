@@ -4,6 +4,7 @@ const { URL } = require('url');
 const LRUStore = require('./store');
 const { ConsistentHashRing } = require('./ring');
 const { forwardWriteToReplicas } = require('./replication');
+const HeartbeatSender = require('./heartbeat');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || 'localhost';
@@ -12,11 +13,13 @@ const MAX_ITEMS = parseInt(process.env.MAX_ITEMS || '100000', 10);
 const COORDINATOR_URL = process.env.COORDINATOR_URL || 'http://localhost:4000';
 const VNODES_PER_NODE = parseInt(process.env.VNODES_PER_NODE || '100', 10);
 const REPLICATION_FACTOR = parseInt(process.env.REPLICATION_FACTOR || '2', 10);
+const HEARTBEAT_INTERVAL_MS = parseInt(process.env.HEARTBEAT_INTERVAL_MS || '1000', 10);
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
 
 const store = new LRUStore({ maxItems: MAX_ITEMS });
+let heartbeatSender = null;
 
 // Cluster ring & node metadata cache for replication target computation
 const clusterRing = new ConsistentHashRing({ vnodesPerNode: VNODES_PER_NODE });
@@ -88,7 +91,6 @@ app.post('/set', async (req, res) => {
 
   const isReplicated = req.headers['x-replicated'] === 'true';
 
-  // Primary write: forward write to replica nodes if not already a replica write
   if (!isReplicated && REPLICATION_FACTOR > 1) {
     await refreshClusterTopology();
     const replicaNodeIds = clusterRing.getReplicaNodes(key, REPLICATION_FACTOR);
@@ -96,7 +98,6 @@ app.post('/set', async (req, res) => {
       .map(id => clusterNodesMap.get(id))
       .filter(Boolean);
 
-    // Forward asynchronously without blocking client, but log warnings on replica failures
     forwardWriteToReplicas({
       action: 'set',
       key,
@@ -180,7 +181,7 @@ app.get('/health', (req, res) => {
 });
 
 /**
- * Register node with Coordinator service via POST /join
+ * Register node with Coordinator service via POST /join and start heartbeats
  */
 function registerWithCoordinator() {
   if (!COORDINATOR_URL) return;
@@ -210,6 +211,14 @@ function registerWithCoordinator() {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         console.log(`[Node ${NODE_ID}] Successfully registered with coordinator at ${COORDINATOR_URL}`);
         refreshClusterTopology();
+
+        // Start periodic heartbeat sender
+        heartbeatSender = new HeartbeatSender({
+          nodeId: NODE_ID,
+          coordinatorUrl: COORDINATOR_URL,
+          intervalMs: HEARTBEAT_INTERVAL_MS
+        });
+        heartbeatSender.start();
       } else {
         console.warn(`[Node ${NODE_ID}] Failed to register with coordinator (HTTP ${res.statusCode}): ${data}`);
       }
@@ -233,6 +242,7 @@ if (require.main === module) {
 
   const shutdown = () => {
     console.log(`Shutting down node [${NODE_ID}]...`);
+    if (heartbeatSender) heartbeatSender.stop();
     store.stopSweep();
     if (server) {
       server.close(() => process.exit(0));
