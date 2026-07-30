@@ -93,7 +93,7 @@ class ConsistentHashRing {
   }
 
   /**
-   * Locate the physical node that owns a given key
+   * Locate the primary physical node that owns a given key
    * @param {string} key 
    * @returns {string|null} Physical node ID or null if ring is empty
    */
@@ -105,6 +105,41 @@ class ConsistentHashRing {
     const keyHash = hashSHA1(key);
     const index = this._findRingIndex(keyHash);
     return this.ring[index].nodeId;
+  }
+
+  /**
+   * Get the primary owner node PLUS the next (replicationFactor - 1) distinct physical nodes
+   * walking clockwise around the ring. Skips virtual points belonging to already selected physical nodes.
+   * @param {string} key 
+   * @param {number} [replicationFactor=2] 
+   * @returns {string[]} Array of distinct physical node IDs [primary, replica1, ...]
+   */
+  getReplicaNodes(key, replicationFactor = 2) {
+    if (this.ring.length === 0) return [];
+    const targetCount = Math.min(replicationFactor, this.nodes.size);
+    if (targetCount <= 0) return [];
+
+    const keyHash = hashSHA1(key);
+    const startIdx = this._findRingIndex(keyHash);
+    if (startIdx === -1) return [];
+
+    const result = [];
+    const seenNodes = new Set();
+    const len = this.ring.length;
+
+    for (let i = 0; i < len; i++) {
+      const idx = (startIdx + i) % len;
+      const point = this.ring[idx];
+      if (!seenNodes.has(point.nodeId)) {
+        seenNodes.add(point.nodeId);
+        result.push(point.nodeId);
+        if (result.length === targetCount) {
+          break;
+        }
+      }
+    }
+
+    return result;
   }
 
   /**

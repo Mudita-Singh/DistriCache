@@ -1,20 +1,23 @@
 {
   "name": "districache",
-  "version": "2.0.0",
-  "description": "Distributed in-memory key-value cache - Phase 2 Consistent Hashing & Routing",
+  "version": "3.0.0",
+  "description": "Distributed in-memory key-value cache - Phase 3 Replication & Failover",
   "main": "node/server.js",
   "scripts": {
     "start": "node node/server.js",
     "coordinator": "node coordinator/coordinator.js",
     "test": "jest",
     "bench": "node bench/bench.js",
-    "bench:rebalance": "node bench/rebalance-bench.js"
+    "bench:rebalance": "node bench/rebalance-bench.js",
+    "demo": "node demo/kill-node-demo.js"
   },
   "keywords": [
     "cache",
     "lru",
     "ttl",
     "consistent-hashing",
+    "replication",
+    "failover",
     "distributed"
   ],
   "author": "",

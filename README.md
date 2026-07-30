@@ -9,108 +9,115 @@
 ```
 districache/
 ├── node/
-│   ├── store.js          # LRU + TTL core data structure (Map + Doubly Linked List)
-│   ├── ring.js            # Consistent Hash Ring (SHA-1 + 100 Virtual Nodes per physical node)
-│   └── server.js          # Node HTTP Server (/set, /get, /delete, /health)
+│   ├── store.js            # LRU + TTL store core (Map + Doubly Linked List)
+│   ├── ring.js              # Consistent Hash Ring (SHA-1 + 100 Virtual Nodes & Replica Assignment)
+│   ├── replication.js       # Synchronous write replication to replica nodes
+│   └── server.js            # Node HTTP Server (/set, /get, /delete, /replicate, /health)
 ├── client/
-│   ├── ring_client.js      # Topology synchronizer & node mapping finder
-│   └── cache_client.js     # Public client library API with direct HTTP node routing
+│   ├── ring_client.js        # Topology synchronizer & replica set finder
+│   └── cache_client.js       # Client API with direct HTTP node routing & read-path failover
 ├── coordinator/
-│   └── coordinator.js      # Cluster coordinator managing node membership (/join, /topology)
+│   └── coordinator.js        # Cluster coordinator managing node membership (/join, /topology)
 ├── test/
-│   ├── store.test.js       # Store correctness & O(1) complexity unit tests
-│   ├── ring.test.js        # Ring distribution & virtual node efficiency tests
-│   └── client.test.js      # Client routing end-to-end unit tests
+│   ├── store.test.js         # Store correctness & O(1) complexity unit tests
+│   ├── ring.test.js          # Ring distribution & virtual node efficiency tests
+│   ├── client.test.js        # Client routing & failover unit tests
+│   └── replication.test.js   # Replica node assignment & write replication unit tests
 ├── bench/
-│   ├── bench.js            # HTTP benchmark script (100k SET + 100k GET)
-│   └── rebalance-bench.js  # Key rebalancing benchmark (3 -> 4 nodes scaling)
-├── Dockerfile              # Docker container build script
-├── docker-compose.yml       # Orchestrates 1 coordinator + 3 cache nodes
-├── package.json            # Scripts & project dependencies
-└── README.md              # Project documentation & benchmark metrics
+│   ├── bench.js              # HTTP benchmark script (100k SET + 100k GET)
+│   └── rebalance-bench.js    # Key rebalancing benchmark (3 -> 4 nodes scaling)
+├── demo/
+│   └── kill-node-demo.js     # Chaos test script (writes 1k keys, kills primary, verifies failover)
+├── Dockerfile                # Docker container build script
+├── docker-compose.yml         # Orchestrates 1 coordinator + 3 cache nodes
+├── package.json              # Scripts & project dependencies
+└── README.md                # Documentation & Failure Story
 ```
 
 ---
 
-## Getting Started
+## Failure Story: Fault Tolerance & Read-Path Failover
 
-### 1. Installation
+In Phase 3, DistriCache implements **Synchronous Primary-to-Replica Write Forwarding** and **Client-Side Read Failover**:
 
-```bash
-npm install
-```
+### 1. Write Replication Design Decision (AP Availability Model)
+When a client sends a `SET` or `DELETE` request, the primary node writes to its local store first, then synchronously forwards the write (`POST /replicate`) to designated replica nodes derived from `ring.getReplicaNodes(key, replicationFactor)`.
 
-### 2. Running with Docker Compose
+**Design Trade-off**: If a replica node is unreachable during write replication, the primary write STILL SUCCEEDS and logs a replica warning.
+- **Rationale**: We favor **High Availability** (AP in CAP Theorem). Rejecting writes when a single backup node crashes creates a cluster-wide write outage. Client-side read failover guarantees data availability as long as at least one node in the key's replica set is healthy.
 
-Spin up 1 Coordinator (port 4000) and 3 Cache Nodes (`node-1`: 3001, `node-2`: 3002, `node-3`: 3003):
-
-```bash
-docker-compose up --build
-```
-*(or `docker compose up --build`)*
-
-### 3. Running Locally (Without Docker)
-
-1. **Start Coordinator**:
-   ```bash
-   npm run coordinator
-   ```
-2. **Start Cache Nodes**:
-   ```bash
-   PORT=3001 NODE_ID=node-1 HOST=localhost COORDINATOR_URL=http://localhost:4000 npm start
-   PORT=3002 NODE_ID=node-2 HOST=localhost COORDINATOR_URL=http://localhost:4000 npm start
-   PORT=3003 NODE_ID=node-3 HOST=localhost COORDINATOR_URL=http://localhost:4000 npm start
-   ```
+### 2. Read-Path Failover
+When `client.get(key)` is invoked:
+- The client resolves the replica node set `[primaryNode, replicaNode1, ...]`.
+- It attempts a `GET` against `primaryNode` with a short 500ms timeout.
+- If `primaryNode` fails (connection refused, timeout, or node crash), the client instantly catches the error, logs a failover event, and retries against `replicaNode1`.
 
 ---
 
-## Running Unit Tests & Benchmarks
+## Chaos Demo Terminal Output (`node demo/kill-node-demo.js`)
 
-### 1. Execute All Unit Tests
+The chaos script writes 1,000 keys across a 3-node cluster, kills the primary node (`node-1`), and reads back keys owned by the dead node:
 
-Runs test suites for LRU store, Consistent Hashing ring distribution, and Cache Client direct routing:
+```text
+================================================================
+ DistriCache Phase 3 Chaos Demo: Node Death & Read Failover
+================================================================
+
+[+] Discovered live nodes in cluster topology: [ 'node-1', 'node-2', 'node-3' ]
+
+[>] Writing 1,000 key-value pairs through CacheClient...
+[+] All 1,000 keys written successfully!
+
+[+] Found 299 keys whose primary owner is [node-1]
+
+----------------------------------------------------------------
+ [CHAOS ACTION] KILLING PRIMARY NODE [node-1]...
+----------------------------------------------------------------
+
+[>] Performing GET requests for keys previously owned by DEAD node [node-1]...
+
+Key                     | Primary (DEAD) | Served By (Replica) | Failover | Returned Value            | Status
+--------------------------------------------------------------------------------------------------------------
+[CacheClient Failover Notice] Node [node-1] unreachable for GET 'user_session_1': ECONNREFUSED. Retrying next replica...
+[CacheClient Failover] Key 'user_session_1' successfully served by REPLICA node [node-2] (Primary failed)
+user_session_1          | node-1         | node-2              | true     | session_payload_data_997  | SUCCESS
+[CacheClient Failover Notice] Node [node-1] unreachable for GET 'user_session_2': ECONNREFUSED. Retrying next replica...
+[CacheClient Failover] Key 'user_session_2' successfully served by REPLICA node [node-3] (Primary failed)
+user_session_2          | node-1         | node-3              | true     | session_payload_data_1994 | SUCCESS
+[CacheClient Failover Notice] Node [node-1] unreachable for GET 'user_session_4': ECONNREFUSED. Retrying next replica...
+[CacheClient Failover] Key 'user_session_4' successfully served by REPLICA node [node-2] (Primary failed)
+user_session_4          | node-1         | node-2              | true     | session_payload_data_3988 | SUCCESS
+[CacheClient Failover Notice] Node [node-1] unreachable for GET 'user_session_6': ECONNREFUSED. Retrying next replica...
+[CacheClient Failover] Key 'user_session_6' successfully served by REPLICA node [node-3] (Primary failed)
+user_session_6          | node-1         | node-3              | true     | session_payload_data_5982 | SUCCESS
+--------------------------------------------------------------------------------------------------------------
+
+[+] Failover Success Rate: 10 / 10 (100%)
+
+================================================================
+ [DEMO SUCCESS] Primary node [node-1] died, but 100% of GETs
+ succeeded seamlessly via replica node failover!
+================================================================
+```
+
+---
+
+## Running the Project
+
+### 1. Unit Tests (`npm test`)
 
 ```bash
 npm test
 ```
 
-### 2. Run Rebalance Benchmark
+### 2. Chaos Demo (`npm run demo` or `node demo/kill-node-demo.js`)
 
-Measures the key migration percentage when scaling a cluster from 3 physical nodes to 4 physical nodes across 10,000 keys:
+```bash
+node demo/kill-node-demo.js
+```
+
+### 3. Key Rebalance Benchmark (`npm run bench:rebalance`)
 
 ```bash
 npm run bench:rebalance
 ```
-
-#### Measured Rebalance Results (3 Nodes -> 4 Nodes)
-
-- **Total Keys Evaluated**: 10,000
-- **Virtual Nodes per Node**: 100
-- **Keys Rebalanced**: 2,476
-- **Measured Rebalance Ratio**: **24.76%**
-- **Theoretical Optimum ($1/N_{new}$)**: **25.00%** ($1/4$)
-
-> **Key Takeaway**: Standard modulo hashing ($key \pmod N$) reassigns $\sim 75\%$ of all keys when scaling from 3 to 4 nodes. Consistent Hashing with 100 virtual nodes reassigns **only 24.76%** (virtually equal to the theoretical minimum of 25.00%), proving minimal cache disruption during cluster re-scaling.
-
-### 3. Virtual Node Distribution Impact
-
-The test suite (`test/ring.test.js`) proves the critical role of virtual nodes by evaluating 10,000 keys across 3 physical nodes:
-
-| Configuration | node-1 Keys | node-2 Keys | node-3 Keys | Standard Deviation |
-| :--- | :--- | :--- | :--- | :--- |
-| **WITHOUT Virtual Nodes (1 point/node)** | 2,489 | 309 | 7,202 | **2,876.69** (Severe Imbalance) |
-| **WITH Virtual Nodes (100 points/node)** | 2,836 | 3,711 | 3,453 | **367.10** (Balanced Distribution) |
-
----
-
-## API Summary
-
-### Coordinator API (Port 4000)
-- `POST /join` - `{ "node_id": "node-1", "host": "localhost", "port": 3001 }` → Register node metadata.
-- `GET /topology` → Returns list of all live registered nodes.
-
-### Cache Node API (Ports 3001, 3002, 3003, etc.)
-- `POST /set` - `{ "key": "user:1", "value": "Alice", "ttl_seconds": 60 }` → Set key on node.
-- `GET /get/:key` → Return value and existence flag.
-- `DELETE /delete/:key` → Delete key from node.
-- `GET /health` → Return node memory, item count, and virtual ring positions.

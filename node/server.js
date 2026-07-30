@@ -3,6 +3,7 @@ const http = require('http');
 const { URL } = require('url');
 const LRUStore = require('./store');
 const { ConsistentHashRing } = require('./ring');
+const { forwardWriteToReplicas } = require('./replication');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || 'localhost';
@@ -10,19 +11,73 @@ const NODE_ID = process.env.NODE_ID || 'node-1';
 const MAX_ITEMS = parseInt(process.env.MAX_ITEMS || '100000', 10);
 const COORDINATOR_URL = process.env.COORDINATOR_URL || 'http://localhost:4000';
 const VNODES_PER_NODE = parseInt(process.env.VNODES_PER_NODE || '100', 10);
+const REPLICATION_FACTOR = parseInt(process.env.REPLICATION_FACTOR || '2', 10);
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
 
 const store = new LRUStore({ maxItems: MAX_ITEMS });
 
-// Local ring instance to calculate node's own virtual ring positions
-const nodeRing = new ConsistentHashRing({ vnodesPerNode: VNODES_PER_NODE });
-nodeRing.addNode(NODE_ID);
-const ringPositions = nodeRing.getPositions(NODE_ID);
+// Cluster ring & node metadata cache for replication target computation
+const clusterRing = new ConsistentHashRing({ vnodesPerNode: VNODES_PER_NODE });
+const clusterNodesMap = new Map();
+
+// Local node positions
+clusterRing.addNode(NODE_ID);
+const ringPositions = clusterRing.getPositions(NODE_ID);
+
+/**
+ * Fetch topology from Coordinator to update local cluster ring
+ */
+function refreshClusterTopology() {
+  if (!COORDINATOR_URL) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const url = new URL(`${COORDINATOR_URL}/topology`);
+    const req = http.request({
+      hostname: url.hostname,
+      port: url.port,
+      path: url.pathname,
+      method: 'GET'
+    }, (res) => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          try {
+            const parsed = JSON.parse(data);
+            const liveNodes = parsed.nodes || [];
+            const currentIds = new Set(liveNodes.map(n => n.node_id));
+
+            for (const id of clusterNodesMap.keys()) {
+              if (!currentIds.has(id)) {
+                clusterRing.removeNode(id);
+                clusterNodesMap.delete(id);
+              }
+            }
+
+            for (const node of liveNodes) {
+              if (!clusterNodesMap.has(node.node_id)) {
+                clusterRing.addNode(node.node_id);
+              }
+              clusterNodesMap.set(node.node_id, {
+                ...node,
+                url: `http://${node.host}:${node.port}`
+              });
+            }
+          } catch (e) {}
+        }
+        resolve();
+      });
+    });
+
+    req.on('error', () => resolve());
+    req.end();
+  });
+}
 
 // POST /set { key, value, ttl_seconds } -> { success: true }
-app.post('/set', (req, res) => {
+app.post('/set', async (req, res) => {
   const { key, value, ttl_seconds } = req.body;
   if (!key) {
     return res.status(400).json({ error: 'Missing required field: key' });
@@ -30,7 +85,48 @@ app.post('/set', (req, res) => {
 
   const ttl = ttl_seconds !== undefined && ttl_seconds !== null ? Number(ttl_seconds) : null;
   store.set(key, value, ttl);
-  return res.json({ success: true });
+
+  const isReplicated = req.headers['x-replicated'] === 'true';
+
+  // Primary write: forward write to replica nodes if not already a replica write
+  if (!isReplicated && REPLICATION_FACTOR > 1) {
+    await refreshClusterTopology();
+    const replicaNodeIds = clusterRing.getReplicaNodes(key, REPLICATION_FACTOR);
+    const replicaNodes = replicaNodeIds
+      .map(id => clusterNodesMap.get(id))
+      .filter(Boolean);
+
+    // Forward asynchronously without blocking client, but log warnings on replica failures
+    forwardWriteToReplicas({
+      action: 'set',
+      key,
+      value,
+      ttl_seconds: ttl,
+      replicaNodes,
+      currentNodeId: NODE_ID
+    }).catch(err => {
+      console.warn(`[Node ${NODE_ID}] Replication dispatch error:`, err.message);
+    });
+  }
+
+  return res.json({ success: true, node_id: NODE_ID });
+});
+
+// POST /replicate { action, key, value, ttl_seconds }
+app.post('/replicate', (req, res) => {
+  const { action, key, value, ttl_seconds } = req.body;
+  if (!key || !action) {
+    return res.status(400).json({ error: 'Missing key or action' });
+  }
+
+  if (action === 'set') {
+    const ttl = ttl_seconds !== undefined && ttl_seconds !== null ? Number(ttl_seconds) : null;
+    store.set(key, value, ttl);
+  } else if (action === 'delete') {
+    store.delete(key);
+  }
+
+  return res.json({ success: true, replicated: true, node_id: NODE_ID });
 });
 
 // GET /get/:key -> { value, found: true/false }
@@ -39,15 +135,36 @@ app.get('/get/:key', (req, res) => {
   const result = store.get(key);
   return res.json({
     value: result.value,
-    found: result.found
+    found: result.found,
+    node_id: NODE_ID
   });
 });
 
 // DELETE /delete/:key -> { success: true }
-app.delete('/delete/:key', (req, res) => {
+app.delete('/delete/:key', async (req, res) => {
   const { key } = req.params;
   store.delete(key);
-  return res.json({ success: true });
+
+  const isReplicated = req.headers['x-replicated'] === 'true';
+
+  if (!isReplicated && REPLICATION_FACTOR > 1) {
+    await refreshClusterTopology();
+    const replicaNodeIds = clusterRing.getReplicaNodes(key, REPLICATION_FACTOR);
+    const replicaNodes = replicaNodeIds
+      .map(id => clusterNodesMap.get(id))
+      .filter(Boolean);
+
+    forwardWriteToReplicas({
+      action: 'delete',
+      key,
+      replicaNodes,
+      currentNodeId: NODE_ID
+    }).catch(err => {
+      console.warn(`[Node ${NODE_ID}] Replication delete dispatch error:`, err.message);
+    });
+  }
+
+  return res.json({ success: true, node_id: NODE_ID });
 });
 
 // GET /health -> { status, node_id, memory_used, item_count, ring_positions, virtual_nodes_count }
@@ -92,6 +209,7 @@ function registerWithCoordinator() {
     res.on('end', () => {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         console.log(`[Node ${NODE_ID}] Successfully registered with coordinator at ${COORDINATOR_URL}`);
+        refreshClusterTopology();
       } else {
         console.warn(`[Node ${NODE_ID}] Failed to register with coordinator (HTTP ${res.statusCode}): ${data}`);
       }

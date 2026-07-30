@@ -113,7 +113,7 @@ class RingClient {
   }
 
   /**
-   * Locate the target node responsible for a key
+   * Locate the primary target node responsible for a key
    * @param {string} key 
    * @returns {{ node_id: string, host: string, port: number, url: string } | null}
    */
@@ -121,6 +121,19 @@ class RingClient {
     const targetNodeId = this.ring.findNode(key);
     if (!targetNodeId) return null;
     return this.nodesMap.get(targetNodeId) || null;
+  }
+
+  /**
+   * Get primary owner PLUS replica nodes for a key
+   * @param {string} key 
+   * @param {number} [replicationFactor=2] 
+   * @returns {Array<{ node_id: string, host: string, port: number, url: string }>}
+   */
+  getReplicaNodesForKey(key, replicationFactor = 2) {
+    const nodeIds = this.ring.getReplicaNodes(key, replicationFactor);
+    return nodeIds
+      .map(id => this.nodesMap.get(id))
+      .filter(Boolean);
   }
 }
 
