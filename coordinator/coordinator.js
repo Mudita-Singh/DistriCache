@@ -1,27 +1,9 @@
 const express = require('express');
+const { generateToken } = require('../node/auth');
 
 const PORT = parseInt(process.env.PORT || '4000', 10);
 const HEARTBEAT_INTERVAL_MS = parseInt(process.env.HEARTBEAT_INTERVAL_MS || '1000', 10);
 const MISSED_HEARTBEATS_THRESHOLD = parseInt(process.env.MISSED_HEARTBEATS_THRESHOLD || '3', 10);
-
-/**
- * Failure Detection Threshold Rationale
- * -------------------------------------
- * Threshold formula: MISSED_HEARTBEATS_THRESHOLD * HEARTBEAT_INTERVAL_MS (Default: 3 * 1000ms = 3000ms).
- * 
- * 1. Flapping Immunity (Anti-False-Positive): A threshold < 2 intervals (e.g. 1000ms) 
- *    is overly aggressive. A brief garbage collection pause, transient CPU spike, 
- *    or single dropped packet would cause the Coordinator to falsely declare a healthy 
- *    node dead, causing unnecessary ring churn and cache invalidation.
- * 
- * 2. Rapid Recovery: A threshold > 5 intervals (e.g. 10,000ms) is too lax, leaving 
- *    a 10-second window where clients might send requests to a dead node before 
- *    topology updates.
- * 
- * 3. Optimal Balance: 3 consecutive missed heartbeats (3.0 seconds) ensures the node 
- *    is genuinely dead before removing it from the ring, while maintaining rapid 
- *    failover convergence.
- */
 
 const app = express();
 app.use(express.json());
@@ -29,6 +11,22 @@ app.use(express.json());
 // In-memory membership tracking: Map<node_id, { node_id, host, port, registered_at, last_seen, status }>
 const nodesMap = new Map();
 let sweepTimer = null;
+
+// POST /auth/token - Client obtains signed JWT token
+app.post('/auth/token', (req, res) => {
+  const clientId = (req.body && req.body.client_id) || 'client-default';
+  try {
+    const token = generateToken(clientId, '24h');
+    return res.json({
+      success: true,
+      client_id: clientId,
+      token,
+      expires_in: '24h'
+    });
+  } catch (err) {
+    return res.status(500).json({ error: `Failed to issue token: ${err.message}` });
+  }
+});
 
 // POST /join - Node registers itself { node_id, host, port }
 app.post('/join', (req, res) => {

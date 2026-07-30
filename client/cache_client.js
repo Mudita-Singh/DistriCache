@@ -9,28 +9,82 @@ class CacheClient {
    * @param {number} [options.pollIntervalMs=5000]
    * @param {number} [options.replicationFactor=2]
    * @param {number} [options.requestTimeoutMs=500]
+   * @param {string} [options.token=null] - Pre-issued JWT auth token
+   * @param {string} [options.clientId='client-app-1'] - Client identifier used for token generation & rate-limiting
    */
   constructor({
     coordinatorUrl = 'http://localhost:4000',
     pollIntervalMs = 5000,
     replicationFactor = 2,
-    requestTimeoutMs = 500
+    requestTimeoutMs = 500,
+    token = null,
+    clientId = 'client-app-1'
   } = {}) {
     this.ringClient = new RingClient({ coordinatorUrl, pollIntervalMs });
     this.replicationFactor = replicationFactor;
     this.requestTimeoutMs = requestTimeoutMs;
+    this.token = token;
+    this.clientId = clientId;
   }
 
   /**
-   * Initialize client by fetching initial cluster topology
+   * Fetch JWT authentication token from Coordinator if not already provided
+   * @private
+   */
+  async _fetchAuthToken() {
+    return new Promise((resolve, reject) => {
+      const target = new URL(`${this.ringClient.coordinatorUrl}/auth/token`);
+      const payload = JSON.stringify({ client_id: this.clientId });
+
+      const req = http.request({
+        hostname: target.hostname,
+        port: target.port,
+        path: target.pathname,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload)
+        }
+      }, (res) => {
+        let data = '';
+        res.on('data', chunk => { data += chunk; });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            try {
+              const parsed = JSON.parse(data);
+              resolve(parsed.token);
+            } catch (e) {
+              reject(e);
+            }
+          } else {
+            reject(new Error(`Coordinator auth HTTP ${res.statusCode}: ${data}`));
+          }
+        });
+      });
+
+      req.on('error', reject);
+      req.write(payload);
+      req.end();
+    });
+  }
+
+  /**
+   * Initialize client by obtaining auth token and fetching initial cluster topology
    */
   async init() {
+    if (!this.token) {
+      try {
+        this.token = await this._fetchAuthToken();
+      } catch (err) {
+        console.warn(`[CacheClient] Unable to obtain token from coordinator (${err.message}). Proceeding without token.`);
+      }
+    }
     await this.ringClient.fetchTopology();
     this.ringClient.startPolling();
   }
 
   /**
-   * Helper to perform HTTP request to target cache node with strict timeout
+   * Helper to perform HTTP request to target cache node with strict timeout and Authorization header
    * @private
    */
   _httpRequest(method, nodeUrl, path, body = null, timeoutMs = 500) {
@@ -38,21 +92,27 @@ class CacheClient {
       const target = new URL(nodeUrl);
       const payload = body ? JSON.stringify(body) : null;
 
+      const headers = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      };
+
+      if (this.token) {
+        headers['Authorization'] = `Bearer ${this.token}`;
+      }
+
+      if (payload) {
+        headers['Content-Length'] = Buffer.byteLength(payload);
+      }
+
       const options = {
         hostname: target.hostname,
         port: target.port,
         path: path,
         method: method,
         timeout: timeoutMs,
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json'
-        }
+        headers
       };
-
-      if (payload) {
-        options.headers['Content-Length'] = Buffer.byteLength(payload);
-      }
 
       const req = http.request(options, (res) => {
         let data = '';
@@ -65,7 +125,10 @@ class CacheClient {
               reject(e);
             }
           } else {
-            reject(new Error(`Node HTTP ${res.statusCode}: ${data}`));
+            const err = new Error(`Node HTTP ${res.statusCode}: ${data}`);
+            err.statusCode = res.statusCode;
+            err.headers = res.headers;
+            reject(err);
           }
         });
       });

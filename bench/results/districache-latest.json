@@ -1,16 +1,16 @@
 {
-  "system": "DistriCache (Multi-Node HTTP Cluster)",
-  "timestamp": "2026-07-30T18:28:38.045Z",
+  "system": "DistriCache (Multi-Node HTTP Cluster + JWT Auth)",
+  "timestamp": "2026-07-30T18:45:13.492Z",
   "totalOps": 20000,
-  "durationSec": 11.5,
-  "throughputOpsSec": 1739,
+  "durationSec": 18.14,
+  "throughputOpsSec": 1102,
   "latenciesMs": {
-    "min": 0.12,
-    "avg": 0.574,
-    "p50": 0.431,
-    "p95": 1.209,
-    "p99": 1.841,
-    "max": 4.35
+    "min": 0.22,
+    "avg": 0.906,
+    "p50": 0.701,
+    "p95": 2.169,
+    "p99": 3.381,
+    "max": 6.257
   },
   "errorCount": 0,
   "errorRatePct": 0

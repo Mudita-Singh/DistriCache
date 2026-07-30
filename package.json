@@ -1,7 +1,7 @@
 {
   "name": "districache",
-  "version": "5.0.0",
-  "description": "Distributed in-memory key-value cache - Phase 5 Benchmarks & Redis Baseline",
+  "version": "6.0.0",
+  "description": "Distributed in-memory key-value cache - Phase 6 Security (JWT Auth & Rate Limiting)",
   "main": "node/server.js",
   "scripts": {
     "start": "node node/server.js",
@@ -23,15 +23,18 @@
     "consistent-hashing",
     "replication",
     "heartbeat",
-    "benchmark",
-    "redis",
+    "jwt",
+    "security",
+    "rate-limiting",
     "distributed"
   ],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "express": "^4.19.2",
-    "ioredis": "^5.4.1"
+    "express-rate-limit": "^7.3.1",
+    "ioredis": "^5.4.1",
+    "jsonwebtoken": "^9.0.2"
   },
   "devDependencies": {
     "jest": "^29.7.0",

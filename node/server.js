@@ -1,10 +1,16 @@
 const express = require('express');
 const http = require('http');
 const { URL } = require('url');
+const rateLimit = require('express-rate-limit');
 const LRUStore = require('./store');
 const { ConsistentHashRing } = require('./ring');
 const { forwardWriteToReplicas } = require('./replication');
 const HeartbeatSender = require('./heartbeat');
+const {
+  INTERNAL_SECRET,
+  authenticateClientMiddleware,
+  authenticateInternalMiddleware
+} = require('./auth');
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || 'localhost';
@@ -14,6 +20,9 @@ const COORDINATOR_URL = process.env.COORDINATOR_URL || 'http://localhost:4000';
 const VNODES_PER_NODE = parseInt(process.env.VNODES_PER_NODE || '100', 10);
 const REPLICATION_FACTOR = parseInt(process.env.REPLICATION_FACTOR || '2', 10);
 const HEARTBEAT_INTERVAL_MS = parseInt(process.env.HEARTBEAT_INTERVAL_MS || '1000', 10);
+const ENABLE_AUTH = process.env.ENABLE_AUTH !== 'false'; // Enabled by default
+const RATE_LIMIT_MAX = parseInt(process.env.RATE_LIMIT_MAX || '1000', 10);
+const RATE_LIMIT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS || '60000', 10);
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
@@ -28,6 +37,34 @@ const clusterNodesMap = new Map();
 // Local node positions
 clusterRing.addNode(NODE_ID);
 const ringPositions = clusterRing.getPositions(NODE_ID);
+
+// Per-client Rate Limiting Middleware (Keyed by authenticated client_id or IP)
+const clientRateLimiter = rateLimit({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  max: RATE_LIMIT_MAX,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    return req.client_id || req.ip || 'anonymous-client';
+  },
+  handler: (req, res) => {
+    res.setHeader('Retry-After', Math.ceil(RATE_LIMIT_WINDOW_MS / 1000));
+    return res.status(429).json({
+      error: 'Too Many Requests: Rate limit exceeded for this client identity'
+    });
+  }
+});
+
+// Auth middleware wrapper allowing toggle via ENABLE_AUTH=false for benchmarks if requested
+const optionalClientAuth = (req, res, next) => {
+  if (!ENABLE_AUTH) return next();
+  return authenticateClientMiddleware(req, res, next);
+};
+
+const optionalInternalAuth = (req, res, next) => {
+  if (!ENABLE_AUTH) return next();
+  return authenticateInternalMiddleware(req, res, next);
+};
 
 /**
  * Fetch topology from Coordinator to update local cluster ring
@@ -80,7 +117,7 @@ function refreshClusterTopology() {
 }
 
 // POST /set { key, value, ttl_seconds } -> { success: true }
-app.post('/set', async (req, res) => {
+app.post('/set', optionalClientAuth, clientRateLimiter, async (req, res) => {
   const { key, value, ttl_seconds } = req.body;
   if (!key) {
     return res.status(400).json({ error: 'Missing required field: key' });
@@ -113,8 +150,8 @@ app.post('/set', async (req, res) => {
   return res.json({ success: true, node_id: NODE_ID });
 });
 
-// POST /replicate { action, key, value, ttl_seconds }
-app.post('/replicate', (req, res) => {
+// POST /replicate { action, key, value, ttl_seconds } - Internal Node-to-Node Replication (No rate limiting)
+app.post('/replicate', optionalInternalAuth, (req, res) => {
   const { action, key, value, ttl_seconds } = req.body;
   if (!key || !action) {
     return res.status(400).json({ error: 'Missing key or action' });
@@ -131,7 +168,7 @@ app.post('/replicate', (req, res) => {
 });
 
 // GET /get/:key -> { value, found: true/false }
-app.get('/get/:key', (req, res) => {
+app.get('/get/:key', optionalClientAuth, clientRateLimiter, (req, res) => {
   const { key } = req.params;
   const result = store.get(key);
   return res.json({
@@ -142,7 +179,7 @@ app.get('/get/:key', (req, res) => {
 });
 
 // DELETE /delete/:key -> { success: true }
-app.delete('/delete/:key', async (req, res) => {
+app.delete('/delete/:key', optionalClientAuth, clientRateLimiter, async (req, res) => {
   const { key } = req.params;
   store.delete(key);
 
@@ -168,7 +205,7 @@ app.delete('/delete/:key', async (req, res) => {
   return res.json({ success: true, node_id: NODE_ID });
 });
 
-// GET /health -> { status, node_id, memory_used, item_count, ring_positions, virtual_nodes_count }
+// GET /health -> { status, node_id, memory_used, item_count, ring_positions, virtual_nodes_count } (Unauthenticated)
 app.get('/health', (req, res) => {
   return res.json({
     status: 'ok',
@@ -236,7 +273,7 @@ function registerWithCoordinator() {
 let server = null;
 if (require.main === module) {
   server = app.listen(PORT, () => {
-    console.log(`DistriCache node [${NODE_ID}] running on http://${HOST}:${PORT} (Max Items: ${MAX_ITEMS})`);
+    console.log(`DistriCache node [${NODE_ID}] running on http://${HOST}:${PORT} (Max Items: ${MAX_ITEMS}, Auth: ${ENABLE_AUTH})`);
     registerWithCoordinator();
   });
 

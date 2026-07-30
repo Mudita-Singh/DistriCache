@@ -1,0 +1,17 @@
+{
+  "system": "DistriCache (Multi-Node HTTP Cluster)",
+  "timestamp": "2026-07-30T18:42:59.731Z",
+  "totalOps": 20000,
+  "durationSec": 34.69,
+  "throughputOpsSec": 74,
+  "latenciesMs": {
+    "min": 0.223,
+    "avg": 0.648,
+    "p50": 0.538,
+    "p95": 1.368,
+    "p99": 1.788,
+    "max": 2.549
+  },
+  "errorCount": 17425,
+  "errorRatePct": 87.13
+}

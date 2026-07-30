@@ -1,10 +1,11 @@
 const http = require('http');
 const { URL } = require('url');
+const { INTERNAL_SECRET } = require('./auth');
 
 /**
  * Design Decision: Write Availability vs Strict Replication Consistency
  * ----------------------------------------------------------------------
- * In DistriCache Phase 3, when a primary node processes a write operation (`set` 
+ * In DistriCache Phase 3+, when a primary node processes a write operation (`set` 
  * or `delete`), it applies the write to its local store first and then 
  * synchronously forwards the write to designated replica nodes via `POST /replicate`.
  * 
@@ -31,11 +32,12 @@ function sendReplicationRequest(replicaUrl, payload) {
       port: target.port,
       path: target.pathname,
       method: 'POST',
-      timeout: 1000, // 1 second timeout for replication forwarding
+      timeout: 1000,
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(data),
-        'X-Replicated': 'true'
+        'X-Replicated': 'true',
+        'X-Internal-Secret': INTERNAL_SECRET
       }
     }, (res) => {
       let body = '';
@@ -71,7 +73,6 @@ function sendReplicationRequest(replicaUrl, payload) {
  * @returns {Promise<Array<{ nodeId: string, success: boolean, error?: string }>>}
  */
 async function forwardWriteToReplicas({ action, key, value = null, ttl_seconds = null, replicaNodes = [], currentNodeId }) {
-  // Filter out self (current primary node)
   const targets = replicaNodes.filter(n => n.node_id !== currentNodeId);
   if (targets.length === 0) {
     return [];

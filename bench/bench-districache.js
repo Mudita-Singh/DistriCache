@@ -27,7 +27,8 @@ function spawnNodeProcess(nodeId, port) {
     HOST: 'localhost',
     COORDINATOR_URL: COORDINATOR_URL,
     REPLICATION_FACTOR: '2',
-    HEARTBEAT_INTERVAL_MS: '1000'
+    HEARTBEAT_INTERVAL_MS: '1000',
+    RATE_LIMIT_MAX: '100000' // High threshold for benchmark execution
   };
   return spawn('node', ['node/server.js'], { env, stdio: 'pipe' });
 }
@@ -51,7 +52,7 @@ function calculatePercentiles(latencies, errorCount) {
 
 async function main() {
   console.log(`================================================================`);
-  console.log(` DistriCache Multi-Node Cluster Benchmark`);
+  console.log(` DistriCache Multi-Node Cluster Benchmark (JWT Auth Enabled)`);
   console.log(` Coordinator: ${COORDINATOR_URL}`);
   console.log(` Total Ops:   ${TOTAL_OPS.toLocaleString()}`);
   console.log(` Workload:    80% GET / 20% SET (Uniform key distribution)`);
@@ -76,11 +77,13 @@ async function main() {
   const client = new CacheClient({
     coordinatorUrl: COORDINATOR_URL,
     pollIntervalMs: 5000,
-    requestTimeoutMs: 1000
+    requestTimeoutMs: 1000,
+    clientId: 'bench-client-id'
   });
 
   try {
     await client.init();
+    console.log(`[+] Obtained JWT Auth Token from Coordinator for client: ${client.clientId}`);
   } catch (err) {
     console.error(`[-] Failed to connect to Coordinator at ${COORDINATOR_URL}:`, err.message);
     process.exit(1);
@@ -126,7 +129,7 @@ async function main() {
   const stats = calculatePercentiles(latencies, errorCount);
   const errorRatePct = (errorCount / TOTAL_OPS) * 100;
 
-  console.log(`\n--- DistriCache Benchmark Results ---`);
+  console.log(`\n--- DistriCache Benchmark Results (JWT Auth Enabled) ---`);
   console.log(`Total Operations: ${TOTAL_OPS.toLocaleString()}`);
   console.log(`Total Duration:   ${totalDurationSec.toFixed(2)} s`);
   console.log(`Throughput:       ${opsPerSec.toFixed(0)} ops/sec`);
@@ -141,7 +144,7 @@ async function main() {
 
   const timestamp = Date.now();
   const resultData = {
-    system: 'DistriCache (Multi-Node HTTP Cluster)',
+    system: 'DistriCache (Multi-Node HTTP Cluster + JWT Auth)',
     timestamp: new Date().toISOString(),
     totalOps: TOTAL_OPS,
     durationSec: parseFloat(totalDurationSec.toFixed(2)),
