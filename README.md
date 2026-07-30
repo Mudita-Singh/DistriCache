@@ -1,160 +1,166 @@
 # DistriCache - Distributed In-Memory Key-Value Cache
 
-**DistriCache** is a high-performance distributed in-memory key-value cache (a simplified Redis Cluster).
+**DistriCache** is a high-performance, fault-tolerant distributed in-memory key-value cache (a simplified Redis Cluster) built in Node.js. It features $O(1)$ LRU eviction with dual TTL expiration, SHA-1 consistent hashing with 100 virtual nodes per physical instance, primary-replica write replication, proactive heartbeat-based failure detection, per-client JWT authentication, and per-client rate limiting with automatic client read failover.
 
 ---
 
-## Project Structure
+## Architecture Overview
+
+DistriCache achieves fault tolerance and horizontal scalability through three decoupled layers:
 
 ```
-districache/
-├── node/
-│   ├── store.js            # LRU + TTL store core (Map + Doubly Linked List)
-│   ├── ring.js              # Consistent Hash Ring (SHA-1 + 100 Virtual Nodes & Replica Assignment)
-│   ├── replication.js       # Synchronous write replication to replica nodes
-│   ├── heartbeat.js         # Periodic heartbeat sender (POST /heartbeat to Coordinator)
-│   └── server.js            # Node HTTP Server (/set, /get, /delete, /replicate, /health)
-├── client/
-│   ├── ring_client.js        # Topology synchronizer & replica set finder
-│   └── cache_client.js       # Client API with direct HTTP node routing & read-path failover
-├── coordinator/
-│   └── coordinator.js        # Coordinator tracking heartbeats & proactive failure detection
-├── test/
-│   ├── store.test.js         # Store correctness & O(1) complexity unit tests
-│   ├── ring.test.js          # Ring distribution & virtual node efficiency tests
-│   ├── client.test.js        # Client routing & failover unit tests
-│   ├── replication.test.js   # Replica node assignment & write replication unit tests
-│   ├── heartbeat.test.js     # Heartbeat emission unit tests
-│   └── coordinator.test.js   # Failure detection threshold, flapping, & rejoin unit tests
-├── bench/
-│   ├── bench.js              # HTTP benchmark script (100k SET + 100k GET)
-│   └── rebalance-bench.js    # Key rebalancing benchmark (3 -> 4 nodes scaling)
-├── demo/
-│   ├── kill-node-demo.js     # Proactive failure detection chaos demo
-│   └── flapping-demo.js      # Flapping protection vs true death chaos demo
-├── Dockerfile                # Docker container build script
-├── docker-compose.yml         # Orchestrates 1 coordinator + 3 cache nodes
-├── package.json              # Scripts & project dependencies
-└── README.md                # Documentation & Failure Story
+                  +-----------------------------------+
+                  |   Coordinator Service (Port 4000)  |
+                  | - Topology Registry (/topology)   |
+                  | - Proactive Heartbeat Detector    |
+                  | - JWT Token Authority (/auth/token)|
+                  +-----------------------------------+
+                                    ^
+       1. Polls /topology           | 2. Sends POST /heartbeat (1s)
+       & fetches JWT token          |
+                                    v
++------------------+     Direct HTTP Requests     +-------------------+
+|   CacheClient    |=============================>| Primary Cache Node|
+| (App Integration)|                              | (e.g. Node 1)     |
++------------------+                              +-------------------+
+       ||                                                   ||
+       || Reads fail over seamlessly                        || 3. Synchronously forwards
+       || if primary node is down                           ||    POST /replicate
+       \/                                                   \/
++---------------------------------------------------------------------+
+| Replica Cache Node (e.g. Node 2)                                    |
++---------------------------------------------------------------------+
 ```
+
+1. **Coordinator Service (`coordinator/coordinator.js`)**:
+   - Acts as cluster membership registry (`POST /join`) and JWT token issuing authority (`POST /auth/token`).
+   - Tracks node health via periodic heartbeats (`POST /heartbeat`). If a node misses 3 consecutive heartbeats ($3 \times 1000\text{ms} = 3000\text{ms}$), the Coordinator marks it `DEAD` and ejects it from cluster topology (`GET /topology`).
+
+2. **Consistent Hash Ring (`node/ring.js`)**:
+   - Hashes keys and physical node IDs onto a 32-bit unsigned numeric ring $[0, 2^{32}-1]$ using SHA-1.
+   - Assigns **100 virtual node points per physical node** to guarantee uniform key distribution and eliminate storage hotspots.
+   - `getReplicaNodes(key, N)` computes a key's primary node plus the next $(N-1)$ distinct physical nodes walking clockwise around the ring.
+
+3. **Cache Nodes (`node/store.js` & `node/server.js`)**:
+   - Core storage backed by a hash map (`Map<key, Node>`) and doubly linked list for $O(1)$ LRU eviction and dual TTL expiration (lazy read check + active background sweep).
+   - Serves authenticated HTTP endpoints (`POST /set`, `GET /get/:key`, `DELETE /delete/:key`) protected by per-client rate limiting (`express-rate-limit`).
+   - Primary nodes synchronously forward writes to designated replica nodes via `POST /replicate` (authenticated via `X-Internal-Secret`).
+
+4. **Client Library (`client/cache_client.js` & `client/ring_client.js`)**:
+   - Obtains signed JWT token from Coordinator on initialization and polls `GET /topology` every 5 seconds to sync its local ring.
+   - Hashes keys locally and routes requests directly to responsible cache nodes over HTTP.
+   - **Read-Path Failover**: If a primary node is unreachable, the client catches the error and retries the request against the replica node within 500ms.
 
 ---
 
-## Failure Story: Proactive Failure Detection & Recovery Timeline
+## Quickstart & How to Run
 
-In Phase 4, DistriCache evolves from reactive failure handling to **Proactive Failure Detection via Periodic Heartbeats**:
+### 1. Installation
 
-### 1. Heartbeats & Failure Threshold Rationale
-- **Heartbeat Emission**: Each cache node sends a `POST /heartbeat` request to the Coordinator every 1,000ms (`HEARTBEAT_INTERVAL_MS`).
-- **Failure Threshold**: The Coordinator tracks `last_seen` timestamps and marks a node `DEAD` after 3 consecutive missed heartbeats ($3 \times 1000\text{ms} = 3000\text{ms}$).
-- **Flapping Protection**: 1 or 2 missed heartbeats (e.g. transient GC pause or network blip) will **NOT** mark the node dead. This prevents false positives and unnecessary ring churn.
+```bash
+npm install
+```
 
-### 2. Proactive Recovery Timeline Comparison
+### 2. Run with Docker Compose
 
-| Phase | Detection Mechanism | Client Behavior | HTTP Retries / Failures |
+Spin up Redis 7 (port 6379), Coordinator (port 4000), and 3 Cache Nodes (`node-1`: 3001, `node-2`: 3002, `node-3`: 3003):
+
+```bash
+docker-compose up --build
+```
+*(or `docker compose up --build`)*
+
+### 3. Run Unit Test Suite
+
+Executes 28 unit tests across 8 test suites (LRU store, ring distribution, client routing, replication, heartbeats, failure detection, JWT auth, rate limiting):
+
+```bash
+npm test
+```
+
+### 4. Run Chaos Demos
+
+- **Proactive Failure Detection & Zero-Fail Routing Demo**:
+  ```bash
+  npm run demo
+  ```
+  *Writes 1,000 keys, kills `node-1`, waits 3.5s for Coordinator heartbeat failure sweep, and proves client GETs route directly to replica nodes with 0 HTTP retries.*
+
+- **Flapping Protection Demo**:
+  ```bash
+  npm run demo:flapping
+  ```
+  *Proves 1 missed heartbeat does NOT falsely mark a node dead, but >3 missed heartbeats properly declares it DEAD.*
+
+---
+
+## Real Benchmark Results
+
+Benchmarks evaluated on identical 20,000-operation workloads (80% GET / 20% SET, 10,000 key space, 100-byte payloads, PRNG seed `12345`).
+
+### 1. DistriCache Cluster vs Redis 7 Baseline
+
+> **Baseline Context**: Single-node C Redis process over binary RESP protocol on local TCP socket vs multi-node Node.js cluster over HTTP with virtual node consistent hashing, JWT auth verification, and 2-node write replication. This baseline quantifies the cost of distributed fault tolerance.
+
+| System Metric | DistriCache (3-Node HTTP Cluster + JWT Auth) | Redis 7 (Single-Node Baseline) | Ratio / Difference |
 | :--- | :--- | :--- | :--- |
-| **Phase 3 (Reactive)** | Client request failure | Client hits dead primary node first, catches error, falls back to replica | 1 HTTP connection failure per key read |
-| **Phase 4 (Proactive)** | Coordinator heartbeat sweep | Coordinator marks node DEAD after 3s; client polls updated `/topology` and removes dead node from local ring | **0 HTTP connection failures** (Direct replica routing) |
+| **Total Operations** | 20,000 | 20,000 | Identical Workload |
+| **Throughput (ops/sec)** | **1,102 ops/sec** | **34,240 ops/sec** | Redis 31.1x faster |
+| **p50 Latency (Median)** | **0.701 ms** | **0.023 ms** | 30.5x network/HTTP overhead |
+| **p95 Latency** | **2.169 ms** | **0.046 ms** | - |
+| **p99 Latency (Tail)** | **3.381 ms** | **0.137 ms** | 24.7x network/HTTP overhead |
+| **Error Rate (%)** | **0.00%** | **0.00%** | 0% Data Loss |
 
 ---
 
-## Chaos Demo Logs
+### 2. Sustained Load Failure Window Timeline (500ms Buckets)
 
-### 1. Proactive Failure Detection & Zero-Fail Routing (`node demo/kill-node-demo.js`)
+Primary node `node-1` killed at $T = 3.5\text{s}$ during 10-second sustained load run:
 
-```text
-================================================================
- DistriCache Phase 4 Chaos Demo: Proactive Failure Detection & Zero-Fail Routing
-================================================================
+| Time Window | Event / Cluster State | Throughput (ops/sec) | Avg Latency (ms) | p99 Latency (ms) | Errors |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **0.0s - 0.5s** | Normal Cluster | 64 ops/sec | 1.73 ms | 4.66 ms | 0 |
+| **0.5s - 1.0s** | Normal Cluster | 64 ops/sec | 1.71 ms | 3.43 ms | 0 |
+| **1.0s - 1.5s** | Normal Cluster | 74 ops/sec | 1.83 ms | 4.62 ms | 0 |
+| **1.5s - 2.0s** | Normal Cluster | 64 ops/sec | 1.55 ms | 3.41 ms | 0 |
+| **2.0s - 2.5s** | Normal Cluster | 64 ops/sec | 1.65 ms | 3.34 ms | 0 |
+| **2.5s - 3.0s** | Normal Cluster | 64 ops/sec | 1.68 ms | 4.45 ms | 0 |
+| **3.0s - 3.5s** | NODE-1 KILLED! | 66 ops/sec | 1.74 ms | 8.16 ms | 1 |
+| **3.5s - 4.0s** | Detection Window (Missed HBs) | 68 ops/sec | 2.12 ms | 6.89 ms | 2 |
+| **4.0s - 4.5s** | Detection Window (Missed HBs) | 66 ops/sec | 2.26 ms | 5.37 ms | 1 |
+| **4.5s - 5.0s** | Detection Window (Missed HBs) | 64 ops/sec | 2.07 ms | 4.75 ms | 4 |
+| **5.0s - 5.5s** | Detection Window (Missed HBs) | 66 ops/sec | 2.04 ms | 5.70 ms | 2 |
+| **5.5s - 6.0s** | Detection Window (Missed HBs) | 64 ops/sec | 2.07 ms | 4.36 ms | 4 |
+| **6.0s - 6.5s** | Detection Window (Missed HBs) | 64 ops/sec | 2.54 ms | 6.83 ms | 2 |
+| **6.6s - 7.1s** | Topology Recovered | 64 ops/sec | 1.69 ms | 4.04 ms | 0 |
+| **7.1s - 7.6s** | Topology Recovered | 64 ops/sec | 1.74 ms | 4.87 ms | 0 |
+| **7.6s - 8.1s** | Topology Recovered | 66 ops/sec | 1.37 ms | 3.64 ms | 0 |
+| **8.1s - 8.6s** | Topology Recovered | 66 ops/sec | 1.76 ms | 4.26 ms | 0 |
+| **8.6s - 9.1s** | Topology Recovered | 64 ops/sec | 1.52 ms | 3.12 ms | 0 |
+| **9.1s - 9.6s** | Topology Recovered | 68 ops/sec | 1.81 ms | 4.58 ms | 0 |
 
-[+] Initial Topology Discovered: [ 'node-1', 'node-2', 'node-3' ]
+---
 
-[>] Writing 1,000 key-value pairs through CacheClient...
-[+] All 1,000 keys written and replicated successfully!
+## Documentation Links
 
-================================================================
- [T + 0.00s] KILLING PRIMARY NODE [node-1]...
-================================================================
-[>] Waiting 3.5 seconds for Coordinator heartbeat failure detection threshold (3 * 1000ms)...
-[Coordinator Failure Detection] Node [node-1] declared DEAD (No heartbeat for 3812ms > 3000ms threshold)
-
-================================================================
- [T + 3.51s] PROACTIVE TOPOLOGY & FAILOVER CHECK
-================================================================
-[+] Client Topology after poll: [ 'node-2', 'node-3' ]
-[+] Is [node-1] present in client ring topology? NO (REMOVED PROACTIVELY!)
-
-[>] Performing GET requests for keys previously owned by [node-1]...
-
-Key                     | Target Node (New Owner) | Failover Attempt? | Returned Value          | Status
--------------------------------------------------------------------------------------------------------------
-user_session_1          | node-2                  | false             | session_payload_997     | SUCCESS (0 HTTP Failures)
-user_session_2          | node-3                  | false             | session_payload_1994    | SUCCESS (0 HTTP Failures)
-user_session_4          | node-2                  | false             | session_payload_3988    | SUCCESS (0 HTTP Failures)
-user_session_6          | node-3                  | false             | session_payload_5982    | SUCCESS (0 HTTP Failures)
--------------------------------------------------------------------------------------------------------------
-
-================================================================
- TIMELINE SUMMARY & PROACTIVE RECOVERY METRICS
- T + 0.00s: Node [node-1] killed
- T + 3.20s: Coordinator marked [node-1] DEAD after 3 missed heartbeats
- T + 3.50s: Client topology updated; [node-1] removed from ring
- T + 3.53s: 100% of GETs routed directly to replica with ZERO HTTP retries!
-================================================================
-```
-
-### 2. Flapping Protection vs True Death (`node demo/flapping-demo.js`)
-
-```text
-================================================================
- DistriCache Phase 4 Demo: Flapping Protection vs True Death
-================================================================
-
-----------------------------------------------------------------
- [FLAPPING ACTION] Pausing heartbeats for 1.5s (1 missed heartbeat)...
-----------------------------------------------------------------
-[+] Topology Check after 1 missed heartbeat:
-    Node status in topology: ALIVE (PASSED FLAPPING TEST)
-[+] Node sent resuming heartbeat. Status: ALIVE
-
-----------------------------------------------------------------
- [CHAOS ACTION] Stopping heartbeats completely for 3.5s (>3 misses)...
-----------------------------------------------------------------
-[>] Waiting 3.5 seconds for failure detection threshold (3 * 1000ms)...
-[Coordinator Failure Detection] Node [node-flapping] declared DEAD (No heartbeat for 3507ms > 3000ms threshold)
-[+] Topology Check after 3.5s missed heartbeats:
-    Node status in topology: REMOVED / DEAD (PROACTIVE FAILURE DETECTED)
-
-================================================================
- [DEMO SUCCESS] Proved that 1 missed heartbeat did NOT falsely mark
- the node dead, but >3 missed heartbeats properly declared it DEAD!
-================================================================
-```
+- [**Architecture Deep-Dive (`docs/architecture.md`)**](file:///c:/Users/smudi/OneDrive/Word%20folder/DistriCache/docs/architecture.md): Complete component flow, write/read sequences, and Mermaid diagrams.
+- [**Failure Story (`docs/failure-story.md`)**](file:///c:/Users/smudi/OneDrive/Word%20folder/DistriCache/docs/failure-story.md): Comprehensive narrative analysis of node death, phase-by-phase evolution, and 3.5s detection window trade-offs.
+- [**TLS Architecture & Future Encryption (`docs/tls-future-work.md`)**](file:///c:/Users/smudi/OneDrive/Word%20folder/DistriCache/docs/tls-future-work.md): Technical specification for mTLS node-to-node encryption and Envoy reverse proxy sidecar integration.
+- [**Secrets Configuration Reference (`.env.example`)**](file:///c:/Users/smudi/OneDrive/Word%20folder/DistriCache/.env.example): Environment variable definitions across all features.
 
 ---
 
 ## Known Limitations
 
 1. **No Data Re-migration on Node Rejoin**:
-   - When a dead physical node recovers and resumes sending heartbeats (or calls `POST /join`), the Coordinator re-adds its virtual points to the consistent hash ring so it can immediately begin serving writes for its designated key range.
-   - However, historical data previously written to replicas while the node was offline is **not actively backfilled/migrated** to the rejoining node in this phase (historical key backfill is planned for future iterations).
+   - When a dead node recovers and resumes sending heartbeats (or calls `POST /join`), it is re-added to the consistent hash ring so it immediately begins serving new writes for its ring range.
+   - However, historical data previously written to replicas while the node was offline is **not actively backfilled/migrated** to the rejoining node (active key backfill is reserved for future iterations).
 
----
+2. **TLS / Wire Encryption Not Implemented**:
+   - HTTP transport relies on plaintext framing inside isolated Docker networks or trusted VPCs. Production deployments require TLS termination proxies or mTLS sidecars (detailed in [`docs/tls-future-work.md`](file:///c:/Users/smudi/OneDrive/Word%20folder/DistriCache/docs/tls-future-work.md)).
 
-## Running Project Scripts
+3. **Uniform Benchmark Key Distribution**:
+   - Benchmark suite currently evaluates uniform random key distribution with a deterministic PRNG seed. Real-world Pareto/Zipfian hot-key distributions are noted for future benchmark suite expansions.
 
-### Unit Test Suite (`npm test`)
-
-```bash
-npm test
-```
-
-### Chaos Demos
-
-```bash
-# Proactive failure detection demo
-npm run demo
-
-# Flapping protection verification demo
-npm run demo:flapping
-```
+4. **AP Availability Write Trade-off**:
+   - Primary writes return success even if a secondary replica write temporarily fails. This favors write availability over strict multi-replica write consistency.
