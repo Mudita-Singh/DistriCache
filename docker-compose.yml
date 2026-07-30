@@ -1,0 +1,57 @@
+version: '3.8'
+
+services:
+  coordinator:
+    build: .
+    container_name: districache-coordinator
+    command: node coordinator/coordinator.js
+    ports:
+      - "4000:4000"
+    environment:
+      - PORT=4000
+    restart: unless-stopped
+
+  node-1:
+    build: .
+    container_name: districache-node-1
+    command: node node/server.js
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ID=node-1
+      - HOST=node-1
+      - PORT=3001
+      - COORDINATOR_URL=http://coordinator:4000
+    depends_on:
+      - coordinator
+    restart: unless-stopped
+
+  node-2:
+    build: .
+    container_name: districache-node-2
+    command: node node/server.js
+    ports:
+      - "3002:3002"
+    environment:
+      - NODE_ID=node-2
+      - HOST=node-2
+      - PORT=3002
+      - COORDINATOR_URL=http://coordinator:4000
+    depends_on:
+      - coordinator
+    restart: unless-stopped
+
+  node-3:
+    build: .
+    container_name: districache-node-3
+    command: node node/server.js
+    ports:
+      - "3003:3003"
+    environment:
+      - NODE_ID=node-3
+      - HOST=node-3
+      - PORT=3003
+      - COORDINATOR_URL=http://coordinator:4000
+    depends_on:
+      - coordinator
+    restart: unless-stopped

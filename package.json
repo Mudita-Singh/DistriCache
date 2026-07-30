@@ -1,18 +1,20 @@
 {
   "name": "districache",
-  "version": "1.0.0",
-  "description": "Distributed in-memory key-value cache - Phase 1 Single Node",
+  "version": "2.0.0",
+  "description": "Distributed in-memory key-value cache - Phase 2 Consistent Hashing & Routing",
   "main": "node/server.js",
   "scripts": {
     "start": "node node/server.js",
+    "coordinator": "node coordinator/coordinator.js",
     "test": "jest",
-    "bench": "node bench/bench.js"
+    "bench": "node bench/bench.js",
+    "bench:rebalance": "node bench/rebalance-bench.js"
   },
   "keywords": [
     "cache",
     "lru",
     "ttl",
-    "redis",
+    "consistent-hashing",
     "distributed"
   ],
   "author": "",
