@@ -12,6 +12,8 @@ const {
   authenticateInternalMiddleware
 } = require('./auth');
 
+const { register, cacheRequestDurationSeconds, repairKeysPulledTotal } = require('./metrics');
+
 const PORT = parseInt(process.env.PORT || '3000', 10);
 const HOST = process.env.HOST || 'localhost';
 const NODE_ID = process.env.NODE_ID || 'node-1';
@@ -26,6 +28,27 @@ const RATE_LIMIT_WINDOW_MS = parseInt(process.env.RATE_LIMIT_WINDOW_MS || '60000
 
 const app = express();
 app.use(express.json({ limit: '10mb' }));
+
+// Measure HTTP request latency for Prometheus metrics
+app.use((req, res, next) => {
+  const start = performance.now();
+  res.on('finish', () => {
+    const durationSec = (performance.now() - start) / 1000;
+    const endpoint = req.route ? req.route.path : req.path;
+    cacheRequestDurationSeconds.labels(endpoint, req.method).observe(durationSec);
+  });
+  next();
+});
+
+// GET /metrics -> Prometheus text exposition format (Unauthenticated)
+app.get('/metrics', async (req, res) => {
+  try {
+    res.set('Content-Type', register.contentType);
+    res.end(await register.metrics());
+  } catch (err) {
+    res.status(500).end(err.message);
+  }
+});
 
 const store = new LRUStore({ maxItems: MAX_ITEMS });
 let heartbeatSender = null;
@@ -150,9 +173,64 @@ app.post('/set', optionalClientAuth, clientRateLimiter, async (req, res) => {
   return res.json({ success: true, node_id: NODE_ID });
 });
 
-// POST /replicate { action, key, value, ttl_seconds } - Internal Node-to-Node Replication (No rate limiting)
+// POST /mset { entries: [ { key, value, ttl_seconds } ] } -> { success: true, count, node_id }
+app.post('/mset', optionalClientAuth, clientRateLimiter, async (req, res) => {
+  const { entries } = req.body;
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return res.status(400).json({ error: 'Missing or invalid required field: entries (must be non-empty array)' });
+  }
+
+  const isReplicated = req.headers['x-replicated'] === 'true';
+
+  for (const entry of entries) {
+    if (!entry || !entry.key) continue;
+    const ttl = entry.ttl_seconds !== undefined && entry.ttl_seconds !== null ? Number(entry.ttl_seconds) : null;
+    store.set(entry.key, entry.value, ttl);
+  }
+
+  if (!isReplicated && REPLICATION_FACTOR > 1) {
+    await refreshClusterTopology();
+    for (const entry of entries) {
+      if (!entry || !entry.key) continue;
+      const ttl = entry.ttl_seconds !== undefined && entry.ttl_seconds !== null ? Number(entry.ttl_seconds) : null;
+      const replicaNodeIds = clusterRing.getReplicaNodes(entry.key, REPLICATION_FACTOR);
+      const replicaNodes = replicaNodeIds
+        .map(id => clusterNodesMap.get(id))
+        .filter(Boolean);
+
+      forwardWriteToReplicas({
+        action: 'set',
+        key: entry.key,
+        value: entry.value,
+        ttl_seconds: ttl,
+        replicaNodes,
+        currentNodeId: NODE_ID
+      }).catch(err => {
+        console.warn(`[Node ${NODE_ID}] Batch replication dispatch error:`, err.message);
+      });
+    }
+  }
+
+  return res.json({ success: true, count: entries.length, node_id: NODE_ID });
+});
+
+// POST /replicate { action, key, value, ttl_seconds, entries } - Internal Node-to-Node Replication (No rate limiting)
 app.post('/replicate', optionalInternalAuth, (req, res) => {
-  const { action, key, value, ttl_seconds } = req.body;
+  const { action, key, value, ttl_seconds, entries } = req.body;
+  if (Array.isArray(entries)) {
+    for (const item of entries) {
+      if (!item || !item.key) continue;
+      const itemAction = item.action || action || 'set';
+      if (itemAction === 'set') {
+        const ttl = item.ttl_seconds !== undefined && item.ttl_seconds !== null ? Number(item.ttl_seconds) : null;
+        store.set(item.key, item.value, ttl);
+      } else if (itemAction === 'delete') {
+        store.delete(item.key);
+      }
+    }
+    return res.json({ success: true, replicated: true, count: entries.length, node_id: NODE_ID });
+  }
+
   if (!key || !action) {
     return res.status(400).json({ error: 'Missing key or action' });
   }
@@ -174,6 +252,28 @@ app.get('/get/:key', optionalClientAuth, clientRateLimiter, (req, res) => {
   return res.json({
     value: result.value,
     found: result.found,
+    node_id: NODE_ID
+  });
+});
+
+// POST /mget { keys: string[] } -> { items: [ { key, value, found } ], node_id }
+app.post('/mget', optionalClientAuth, clientRateLimiter, (req, res) => {
+  const { keys } = req.body;
+  if (!Array.isArray(keys)) {
+    return res.status(400).json({ error: 'Missing or invalid required field: keys (must be array)' });
+  }
+
+  const items = keys.map(key => {
+    const result = store.get(key);
+    return {
+      key,
+      value: result.value,
+      found: result.found
+    };
+  });
+
+  return res.json({
+    items,
     node_id: NODE_ID
   });
 });
@@ -205,6 +305,40 @@ app.delete('/delete/:key', optionalClientAuth, clientRateLimiter, async (req, re
   return res.json({ success: true, node_id: NODE_ID });
 });
 
+// POST /repair { requesting_node_id: string } -> returns entries falling within requesting node's ring ranges
+app.post('/repair', optionalInternalAuth, async (req, res) => {
+  const requestingNodeId = req.body && req.body.requesting_node_id;
+  if (!requestingNodeId) {
+    return res.status(400).json({ error: 'Missing required parameter: requesting_node_id' });
+  }
+
+  await refreshClusterTopology();
+
+  const now = Date.now();
+  const entries = [];
+
+  for (const [key, node] of store.map.entries()) {
+    if (store._isExpired(node, now)) continue;
+    if (clusterRing.isKeyOwnedByNode(key, requestingNodeId, REPLICATION_FACTOR)) {
+      const ttl_seconds = node.expiresAt ? Math.max(1, Math.ceil((node.expiresAt - now) / 1000)) : null;
+      entries.push({
+        key: node.key,
+        value: node.value,
+        ttl_seconds,
+        expiresAt: node.expiresAt,
+        lastModified: node.lastModified
+      });
+    }
+  }
+
+  return res.json({
+    success: true,
+    count: entries.length,
+    entries,
+    node_id: NODE_ID
+  });
+});
+
 // GET /health -> { status, node_id, memory_used, item_count, ring_positions, virtual_nodes_count } (Unauthenticated)
 app.get('/health', (req, res) => {
   return res.json({
@@ -216,6 +350,72 @@ app.get('/health', (req, res) => {
     virtual_nodes_count: ringPositions.length
   });
 });
+
+/**
+ * Execute node repair procedure at startup to backfill missing keys from healthy replica peers using Last-Write-Wins (LWW)
+ */
+async function performNodeRepair() {
+  if (!COORDINATOR_URL) return 0;
+  await refreshClusterTopology();
+
+  const peerNodes = Array.from(clusterNodesMap.values()).filter(n => n.node_id !== NODE_ID);
+  if (peerNodes.length === 0) return 0;
+
+  let totalRepaired = 0;
+
+  for (const peer of peerNodes) {
+    try {
+      const payload = JSON.stringify({ requesting_node_id: NODE_ID });
+      const target = new URL(`${peer.url}/repair`);
+
+      const resData = await new Promise((resolve, reject) => {
+        const req = http.request({
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+            'X-Internal-Secret': INTERNAL_SECRET
+          }
+        }, (res) => {
+          let body = '';
+          res.on('data', chunk => { body += chunk; });
+          res.on('end', () => {
+            if (res.statusCode >= 200 && res.statusCode < 300) {
+              try { resolve(JSON.parse(body)); } catch (e) { reject(e); }
+            } else {
+              reject(new Error(`Peer HTTP ${res.statusCode}: ${body}`));
+            }
+          });
+        });
+        req.on('error', reject);
+        req.write(payload);
+        req.end();
+      });
+
+      if (resData && Array.isArray(resData.entries)) {
+        for (const entry of resData.entries) {
+          if (!entry || !entry.key) continue;
+          // Apply Last-Write-Wins (LWW) resolution
+          const updated = store.set(entry.key, entry.value, entry.ttl_seconds, entry.lastModified);
+          if (updated) {
+            totalRepaired++;
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`[Node ${NODE_ID}] Failed to repair keys from peer [${peer.node_id}]: ${err.message}`);
+    }
+  }
+
+  if (totalRepaired > 0) {
+    repairKeysPulledTotal.inc(totalRepaired);
+    console.log(`[Node ${NODE_ID}] Completed key range repair: backfilled ${totalRepaired} key(s) from peers.`);
+  }
+  return totalRepaired;
+}
 
 /**
  * Register node with Coordinator service via POST /join and start heartbeats
@@ -244,10 +444,11 @@ function registerWithCoordinator() {
   const req = http.request(options, (res) => {
     let data = '';
     res.on('data', chunk => { data += chunk; });
-    res.on('end', () => {
+    res.on('end', async () => {
       if (res.statusCode >= 200 && res.statusCode < 300) {
         console.log(`[Node ${NODE_ID}] Successfully registered with coordinator at ${COORDINATOR_URL}`);
-        refreshClusterTopology();
+        await refreshClusterTopology();
+        await performNodeRepair();
 
         // Start periodic heartbeat sender
         heartbeatSender = new HeartbeatSender({
@@ -270,17 +471,47 @@ function registerWithCoordinator() {
   req.end();
 }
 
+const { getTransportModule, getAgent, TLS_ENABLED, getTlsOptions } = require('./transport');
+
 let server = null;
 if (require.main === module) {
-  server = app.listen(PORT, () => {
-    console.log(`DistriCache node [${NODE_ID}] running on http://${HOST}:${PORT} (Max Items: ${MAX_ITEMS}, Auth: ${ENABLE_AUTH})`);
-    registerWithCoordinator();
-  });
+  (async () => {
+    // 1. Restore local disk snapshot if available
+    store.snapshotLoad();
+
+    // 2. Perform key range repair from live peers BEFORE listening to external traffic
+    await performNodeRepair();
+
+    // 3. Start listening to external HTTP/HTTPS requests
+    if (TLS_ENABLED) {
+      const https = require('https');
+      const tlsOptions = {
+        ...getTlsOptions(),
+        requestCert: true
+      };
+      server = https.createServer(tlsOptions, app).listen(PORT, () => {
+        console.log(`DistriCache node [${NODE_ID}] running on https://${HOST}:${PORT} [mTLS Enabled] (Max Items: ${MAX_ITEMS}, Auth: ${ENABLE_AUTH})`);
+        registerWithCoordinator();
+      });
+    } else {
+      server = app.listen(PORT, () => {
+        console.log(`DistriCache node [${NODE_ID}] running on http://${HOST}:${PORT} (Max Items: ${MAX_ITEMS}, Auth: ${ENABLE_AUTH})`);
+        registerWithCoordinator();
+      });
+    }
+  })();
 
   const shutdown = () => {
     console.log(`Shutting down node [${NODE_ID}]...`);
     if (heartbeatSender) heartbeatSender.stop();
     store.stopSweep();
+    store.stopSnapshotTimer();
+    try {
+      store.snapshotSave();
+      console.log(`[Node ${NODE_ID}] Final snapshot saved on shutdown.`);
+    } catch (err) {
+      console.warn(`[Node ${NODE_ID}] Shutdown snapshot error:`, err.message);
+    }
     if (server) {
       server.close(() => process.exit(0));
     } else {
@@ -292,4 +523,4 @@ if (require.main === module) {
   process.on('SIGTERM', shutdown);
 }
 
-module.exports = { app, store, server, ringPositions };
+module.exports = { app, store, server, ringPositions, performNodeRepair };

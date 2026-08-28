@@ -18,11 +18,22 @@
  *    background sweep actively reclaims memory from unread expired keys.
  */
 
+const fs = require('fs');
+const path = require('path');
+const {
+  cacheHitsTotal,
+  cacheMissesTotal,
+  cacheEvictionsTotal,
+  snapshotSavesTotal,
+  snapshotLastDurationSeconds
+} = require('./metrics');
+
 class Node {
-  constructor(key, value, expiresAt = null) {
+  constructor(key, value, expiresAt = null, lastModified = null) {
     this.key = key;
     this.value = value;
     this.expiresAt = expiresAt;
+    this.lastModified = lastModified || Date.now();
     this.prev = null;
     this.next = null;
   }
@@ -34,10 +45,24 @@ class LRUStore {
    * @param {number} [options.maxItems=10000] - Maximum capacity of the cache
    * @param {number} [options.sweepIntervalMs=1000] - Background sweep frequency in ms
    * @param {boolean} [options.enableSweep=true] - Enable background sweep timer
+   * @param {string|null} [options.snapshotPath=null] - File path for JSON snapshots
+   * @param {number} [options.snapshotIntervalMs=60000] - Periodic snapshot interval in ms
+   * @param {boolean} [options.enableSnapshot=true] - Enable background snapshot timer
+   * @param {boolean} [options.loadOnStartup=true] - Restore snapshot on init if file exists
    */
-  constructor({ maxItems = 10000, sweepIntervalMs = 1000, enableSweep = true } = {}) {
+  constructor({
+    maxItems = 10000,
+    sweepIntervalMs = 1000,
+    enableSweep = true,
+    snapshotPath = process.env.SNAPSHOT_PATH || null,
+    snapshotIntervalMs = parseInt(process.env.SNAPSHOT_INTERVAL_MS || '60000', 10),
+    enableSnapshot = true,
+    loadOnStartup = true
+  } = {}) {
     this.maxItems = maxItems;
     this.sweepIntervalMs = sweepIntervalMs;
+    this.snapshotPath = snapshotPath;
+    this.snapshotIntervalMs = snapshotIntervalMs;
     
     // Hash map for O(1) key -> Node lookup
     this.map = new Map();
@@ -52,6 +77,14 @@ class LRUStore {
     this.sweepTimer = null;
     if (enableSweep && sweepIntervalMs > 0) {
       this.startSweep();
+    }
+
+    this.snapshotTimer = null;
+    if (this.snapshotPath && loadOnStartup) {
+      this.snapshotLoad();
+    }
+    if (this.snapshotPath && enableSnapshot && snapshotIntervalMs > 0) {
+      this.startSnapshotTimer();
     }
   }
 
@@ -113,9 +146,12 @@ class LRUStore {
    * Helper to evict a specific node completely
    * @private
    */
-  _evictNode(node) {
+  _evictNode(node, isEviction = false) {
     this._removeNode(node);
     this.map.delete(node.key);
+    if (isEviction) {
+      cacheEvictionsTotal.inc();
+    }
   }
 
   /**
@@ -128,36 +164,47 @@ class LRUStore {
   get(key) {
     const node = this.map.get(key);
     if (!node) {
+      cacheMissesTotal.inc();
       return { value: null, found: false };
     }
 
     // Lazy TTL Expiry Check
     if (this._isExpired(node)) {
-      this._evictNode(node);
+      this._evictNode(node, true);
+      cacheMissesTotal.inc();
       return { value: null, found: false };
     }
 
     // Move accessed item to head (MRU)
     this._moveToHead(node);
+    cacheHitsTotal.inc();
     return { value: node.value, found: true };
   }
 
   /**
-   * Set key-value pair with optional TTL in seconds. O(1) complexity.
+   * Set key-value pair with optional TTL in seconds and lastModified timestamp. O(1) complexity.
+   * Enforces Last-Write-Wins (LWW): if entry already exists, only overwrites if lastModified >= existing.lastModified.
    * Evicts least recently used item if max capacity is exceeded.
    * @param {string} key
    * @param {any} value
    * @param {number|null} [ttlSeconds=null]
-   * @returns {boolean} true on success
+   * @param {number|null} [lastModified=null]
+   * @returns {boolean} true if value was set or updated, false if skipped due to older lastModified
    */
-  set(key, value, ttlSeconds = null) {
+  set(key, value, ttlSeconds = null, lastModified = null) {
     const now = Date.now();
     const expiresAt = ttlSeconds && ttlSeconds > 0 ? now + ttlSeconds * 1000 : null;
+    const nodeLastModified = lastModified || now;
 
     const existingNode = this.map.get(key);
     if (existingNode) {
+      // Last-Write-Wins: only update if incoming write is newer or equal
+      if (nodeLastModified < existingNode.lastModified) {
+        return false;
+      }
       existingNode.value = value;
       existingNode.expiresAt = expiresAt;
+      existingNode.lastModified = nodeLastModified;
       this._moveToHead(existingNode);
       return true;
     }
@@ -167,10 +214,11 @@ class LRUStore {
       const lruNode = this._popTail();
       if (lruNode) {
         this.map.delete(lruNode.key);
+        cacheEvictionsTotal.inc();
       }
     }
 
-    const newNode = new Node(key, value, expiresAt);
+    const newNode = new Node(key, value, expiresAt, nodeLastModified);
     this.map.set(key, newNode);
     this._addNode(newNode);
     return true;
@@ -229,6 +277,126 @@ class LRUStore {
     if (this.sweepTimer) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
+    }
+  }
+
+  /**
+   * Serialize active cache state to disk atomically using temporary file rename.
+   * @param {string} [targetPath=this.snapshotPath]
+   * @returns {boolean} true on success
+   */
+  snapshotSave(targetPath = this.snapshotPath) {
+    if (!targetPath) return false;
+    const start = performance.now();
+
+    const entries = [];
+    for (const [key, node] of this.map.entries()) {
+      entries.push({
+        key: node.key,
+        value: node.value,
+        expiresAt: node.expiresAt,
+        lastModified: node.lastModified
+      });
+    }
+
+    const payload = JSON.stringify(entries, null, 2);
+    const tempPath = `${targetPath}.tmp`;
+
+    try {
+      const dir = path.dirname(targetPath);
+      if (dir && !fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+
+      fs.writeFileSync(tempPath, payload, 'utf8');
+      fs.renameSync(tempPath, targetPath);
+
+      const durationSec = (performance.now() - start) / 1000;
+      snapshotSavesTotal.inc();
+      snapshotLastDurationSeconds.set(durationSec);
+      return true;
+    } catch (err) {
+      if (fs.existsSync(tempPath)) {
+        try { fs.unlinkSync(tempPath); } catch (_) {}
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Restore cache state from disk snapshot, skipping expired keys.
+   * @param {string} [targetPath=this.snapshotPath]
+   * @returns {number} Count of restored valid keys
+   */
+  snapshotLoad(targetPath = this.snapshotPath) {
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return 0;
+    }
+
+    const content = fs.readFileSync(targetPath, 'utf8');
+    let entries;
+    try {
+      entries = JSON.parse(content);
+    } catch (e) {
+      return 0;
+    }
+
+    if (!Array.isArray(entries)) return 0;
+
+    const now = Date.now();
+    let restoredCount = 0;
+
+    for (const entry of entries) {
+      if (!entry || !entry.key) continue;
+      if (entry.expiresAt !== null && entry.expiresAt !== undefined && now >= entry.expiresAt) {
+        continue; // Drop expired key
+      }
+
+      const entryLastModified = entry.lastModified || now;
+      const existing = this.map.get(entry.key);
+      if (existing) {
+        if (entryLastModified >= existing.lastModified) {
+          existing.value = entry.value;
+          existing.expiresAt = entry.expiresAt;
+          existing.lastModified = entryLastModified;
+          this._moveToHead(existing);
+        }
+      } else {
+        const node = new Node(entry.key, entry.value, entry.expiresAt, entryLastModified);
+        this.map.set(entry.key, node);
+        this._addNode(node);
+      }
+      restoredCount++;
+    }
+
+    return restoredCount;
+  }
+
+  /**
+   * Start periodic background snapshot timer
+   */
+  startSnapshotTimer() {
+    if (this.snapshotTimer || !this.snapshotPath || this.snapshotIntervalMs <= 0) return;
+    this.snapshotTimer = setInterval(() => {
+      try {
+        this.snapshotSave();
+      } catch (err) {
+        console.warn('[LRUStore Snapshot Warning] Periodic snapshot failed:', err.message);
+      }
+    }, this.snapshotIntervalMs);
+
+    if (this.snapshotTimer.unref) {
+      this.snapshotTimer.unref();
+    }
+  }
+
+  /**
+   * Stop periodic background snapshot timer
+   */
+  stopSnapshotTimer() {
+    if (this.snapshotTimer) {
+      clearInterval(this.snapshotTimer);
+      this.snapshotTimer = null;
     }
   }
 

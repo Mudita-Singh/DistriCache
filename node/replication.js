@@ -1,6 +1,7 @@
-const http = require('http');
 const { URL } = require('url');
 const { INTERNAL_SECRET } = require('./auth');
+const { replicationLagSeconds } = require('./metrics');
+const { getTransportModule, getAgent } = require('./transport');
 
 /**
  * Design Decision: Write Availability vs Strict Replication Consistency
@@ -23,16 +24,20 @@ const { INTERNAL_SECRET } = require('./auth');
  */
 
 function sendReplicationRequest(replicaUrl, payload) {
+  const start = performance.now();
   return new Promise((resolve, reject) => {
     const target = new URL(`${replicaUrl}/replicate`);
     const data = JSON.stringify(payload);
+    const transport = getTransportModule(replicaUrl);
+    const agent = getAgent(replicaUrl.startsWith('https://'));
 
-    const req = http.request({
+    const req = transport.request({
       hostname: target.hostname,
       port: target.port,
       path: target.pathname,
       method: 'POST',
       timeout: 1000,
+      agent,
       headers: {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(data),
@@ -44,6 +49,8 @@ function sendReplicationRequest(replicaUrl, payload) {
       res.on('data', chunk => { body += chunk; });
       res.on('end', () => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
+          const durationSec = (performance.now() - start) / 1000;
+          replicationLagSeconds.observe(durationSec);
           resolve({ success: true, statusCode: res.statusCode });
         } else {
           reject(new Error(`Replica HTTP ${res.statusCode}: ${body}`));

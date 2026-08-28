@@ -74,7 +74,54 @@ function generateWorkload({
   return workload;
 }
 
+/**
+ * Generate a batched workload array containing MGET and MSET operations
+ * @param {Object} options
+ * @param {number} [options.totalOps=5000] - Total batched operations count
+ * @param {number} [options.readRatio=0.8] - Proportion of MGET operations (0.8 = 80% MGET, 20% MSET)
+ * @param {number} [options.batchSize=10] - Number of keys per batch operation
+ * @param {number} [options.keySpaceSize=10000] - Distinct key space size
+ * @param {number} [options.valueSize=100] - Payload size in bytes for MSET entries
+ * @param {number} [options.seed=12345] - Deterministic PRNG seed
+ * @returns {Array<{ type: 'MGET'|'MSET', keys?: string[], entries?: Array<{ key: string, value: string, ttl_seconds: number }> }>}
+ */
+function generateBatchedWorkload({
+  totalOps = 5000,
+  readRatio = 0.8,
+  batchSize = 10,
+  keySpaceSize = 10000,
+  valueSize = 100,
+  seed = 12345
+} = {}) {
+  const rng = createPRNG(seed);
+  const workload = [];
+
+  const sampleValues = Array.from({ length: 100 }, () => generateValue(valueSize, rng));
+
+  for (let i = 0; i < totalOps; i++) {
+    const isRead = rng() < readRatio;
+    const keys = [];
+    for (let b = 0; b < batchSize; b++) {
+      const keyIdx = Math.floor(rng() * keySpaceSize);
+      keys.push(`cache_bench_key_${keyIdx}`);
+    }
+
+    if (isRead) {
+      workload.push({ type: 'MGET', keys });
+    } else {
+      const entries = keys.map(key => {
+        const valIdx = Math.floor(rng() * sampleValues.length);
+        return { key, value: sampleValues[valIdx], ttl_seconds: 3600 };
+      });
+      workload.push({ type: 'MSET', entries });
+    }
+  }
+
+  return workload;
+}
+
 module.exports = {
   generateWorkload,
+  generateBatchedWorkload,
   createPRNG
 };

@@ -1,5 +1,7 @@
 # DistriCache - Distributed In-Memory Key-Value Cache
 
+[![CI](https://github.com/Mudita-Singh/DistriCache/actions/workflows/ci.yml/badge.svg)](https://github.com/Mudita-Singh/DistriCache/actions/workflows/ci.yml)
+
 **DistriCache** is a high-performance, fault-tolerant distributed in-memory key-value cache (a simplified Redis Cluster) built in Node.js. It features $O(1)$ LRU eviction with dual TTL expiration, SHA-1 consistent hashing with 100 virtual nodes per physical instance, primary-replica write replication, proactive heartbeat-based failure detection, per-client JWT authentication, and per-client rate limiting with automatic client read failover.
 
 ---
@@ -150,14 +152,41 @@ Primary node `node-1` killed at $T = 3.5\text{s}$ during 10-second sustained loa
 
 ---
 
-## Known Limitations
+## Mutual TLS (mTLS) & Wire Encryption
 
-1. **No Data Re-migration on Node Rejoin**:
-   - When a dead node recovers and resumes sending heartbeats (or calls `POST /join`), it is re-added to the consistent hash ring so it immediately begins serving new writes for its ring range.
-   - However, historical data previously written to replicas while the node was offline is **not actively backfilled/migrated** to the rejoining node (active key backfill is reserved for future iterations).
+DistriCache supports optional **Mutual TLS (mTLS)** for node-to-coordinator, node-to-node replication, and client connections.
 
-2. **TLS / Wire Encryption Not Implemented**:
-   - HTTP transport relies on plaintext framing inside isolated Docker networks or trusted VPCs. Production deployments require TLS termination proxies or mTLS sidecars (detailed in [`docs/tls-future-work.md`](file:///c:/Users/smudi/OneDrive/Word%20folder/DistriCache/docs/tls-future-work.md)).
+### Enabling mTLS Mode
+
+By default, `TLS_ENABLED` is set to `false` for local development simplicity (plain HTTP). To enable mTLS:
+
+1. **Generate Certificates**:
+   Run the certificate generation script to create a self-signed Root CA and signed node certificates in `./certs/`:
+   ```bash
+   ./scripts/gen-certs.sh
+   # Or cross-platform via Node.js:
+   node scripts/gen-certs.js
+   ```
+
+2. **Configure Environment Variables**:
+   ```env
+   TLS_ENABLED=true
+   CA_CERT_PATH=./certs/ca.crt
+   SERVER_CERT_PATH=./certs/server.crt
+   SERVER_KEY_PATH=./certs/server.key
+   ```
+
+When `TLS_ENABLED=true`, servers configure `requestCert: true, rejectUnauthorized: true`. Only clients and peer nodes presenting a valid X.509 certificate signed by the trusted CA can establish connections. Docker Compose automatically mounts `./certs` and enables `TLS_ENABLED=true`.
+
+---
+
+## Known Limitations & AP Consistency Trade-offs
+
+1. **Last-Write-Wins (LWW) Conflict Resolution**:
+   - During node rejoin and peer repair (`POST /repair`), DistriCache uses explicit Last-Write-Wins (LWW) timestamp comparison (`lastModified`) to resolve key value conflicts between a rejoining node's local snapshot and its healthy replica peers. Complex conflict resolution primitives such as Vector Clocks or CRDTs are intentionally omitted in favor of architectural simplicity and low-latency throughput—matching the high-availability (AP model) write trade-offs present throughout the replication layer.
+
+2. **TLS / Wire Encryption**:
+   - Supported natively via `TLS_ENABLED=true` and mTLS client certificate validation. Defaults to plain HTTP when unset for zero-overhead local development.
 
 3. **Uniform Benchmark Key Distribution**:
    - Benchmark suite currently evaluates uniform random key distribution with a deterministic PRNG seed. Real-world Pareto/Zipfian hot-key distributions are noted for future benchmark suite expansions.

@@ -16,6 +16,12 @@ services:
       - "4000:4000"
     environment:
       - PORT=4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/coordinator.crt
+      - SERVER_KEY_PATH=/app/certs/coordinator.key
+    volumes:
+      - ./certs:/app/certs:ro
     restart: unless-stopped
 
   node-1:
@@ -28,7 +34,13 @@ services:
       - NODE_ID=node-1
       - HOST=node-1
       - PORT=3001
-      - COORDINATOR_URL=http://coordinator:4000
+      - COORDINATOR_URL=https://coordinator:4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/node-1.crt
+      - SERVER_KEY_PATH=/app/certs/node-1.key
+    volumes:
+      - ./certs:/app/certs:ro
     depends_on:
       - coordinator
     restart: unless-stopped
@@ -43,7 +55,13 @@ services:
       - NODE_ID=node-2
       - HOST=node-2
       - PORT=3002
-      - COORDINATOR_URL=http://coordinator:4000
+      - COORDINATOR_URL=https://coordinator:4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/node-2.crt
+      - SERVER_KEY_PATH=/app/certs/node-2.key
+    volumes:
+      - ./certs:/app/certs:ro
     depends_on:
       - coordinator
     restart: unless-stopped
@@ -58,7 +76,13 @@ services:
       - NODE_ID=node-3
       - HOST=node-3
       - PORT=3003
-      - COORDINATOR_URL=http://coordinator:4000
+      - COORDINATOR_URL=https://coordinator:4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/node-3.crt
+      - SERVER_KEY_PATH=/app/certs/node-3.key
+    volumes:
+      - ./certs:/app/certs:ro
     depends_on:
       - coordinator
     restart: unless-stopped

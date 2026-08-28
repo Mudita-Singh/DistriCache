@@ -1,0 +1,17 @@
+{
+  "system": "DistriCache (Multi-Node HTTP Cluster + JWT Auth)",
+  "timestamp": "2026-08-27T13:40:16.457Z",
+  "totalOps": 20000,
+  "durationSec": 17.42,
+  "throughputOpsSec": 1148,
+  "latenciesMs": {
+    "min": 0.23,
+    "avg": 0.87,
+    "p50": 0.698,
+    "p95": 1.689,
+    "p99": 2.478,
+    "max": 7.492
+  },
+  "errorCount": 0,
+  "errorRatePct": 0
+}

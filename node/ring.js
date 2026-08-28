@@ -143,6 +143,31 @@ class ConsistentHashRing {
   }
 
   /**
+   * Check if a given physical node owns a key as primary or replica in the current ring topology
+   * @param {string} key 
+   * @param {string} nodeId 
+   * @param {number} [replicationFactor=2] 
+   * @returns {boolean}
+   */
+  isKeyOwnedByNode(key, nodeId, replicationFactor = 2) {
+    if (!key || !nodeId) return false;
+    const owners = this.getReplicaNodes(key, replicationFactor);
+    return owners.includes(nodeId);
+  }
+
+  /**
+   * Filter list of keys to return only those owned by target nodeId
+   * @param {string[]} keys 
+   * @param {string} nodeId 
+   * @param {number} [replicationFactor=2] 
+   * @returns {string[]}
+   */
+  getOwnedKeysForNode(keys, nodeId, replicationFactor = 2) {
+    if (!Array.isArray(keys)) return [];
+    return keys.filter(key => this.isKeyOwnedByNode(key, nodeId, replicationFactor));
+  }
+
+  /**
    * Get all virtual node hash positions for a specific physical node
    * @param {string} nodeId 
    * @returns {number[]} Array of hash values

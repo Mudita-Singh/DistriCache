@@ -1,0 +1,87 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    deploy:
+      restart_policy:
+        condition: any
+
+  coordinator:
+    image: districache:latest
+    command: node coordinator/coordinator.js
+    ports:
+      - "4000:4000"
+    environment:
+      - PORT=4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/coordinator.crt
+      - SERVER_KEY_PATH=/app/certs/coordinator.key
+    volumes:
+      - ./certs:/app/certs:ro
+    deploy:
+      restart_policy:
+        condition: any
+
+  node-1:
+    image: districache:latest
+    command: node node/server.js
+    ports:
+      - "3001:3001"
+    environment:
+      - NODE_ID=node-1
+      - HOST=node-1
+      - PORT=3001
+      - COORDINATOR_URL=https://coordinator:4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/node-1.crt
+      - SERVER_KEY_PATH=/app/certs/node-1.key
+    volumes:
+      - ./certs:/app/certs:ro
+    deploy:
+      restart_policy:
+        condition: any
+
+  node-2:
+    image: districache:latest
+    command: node node/server.js
+    ports:
+      - "3002:3002"
+    environment:
+      - NODE_ID=node-2
+      - HOST=node-2
+      - PORT=3002
+      - COORDINATOR_URL=https://coordinator:4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/node-2.crt
+      - SERVER_KEY_PATH=/app/certs/node-2.key
+    volumes:
+      - ./certs:/app/certs:ro
+    deploy:
+      restart_policy:
+        condition: any
+
+  node-3:
+    image: districache:latest
+    command: node node/server.js
+    ports:
+      - "3003:3003"
+    environment:
+      - NODE_ID=node-3
+      - HOST=node-3
+      - PORT=3003
+      - COORDINATOR_URL=https://coordinator:4000
+      - TLS_ENABLED=true
+      - CA_CERT_PATH=/app/certs/ca.crt
+      - SERVER_CERT_PATH=/app/certs/node-3.crt
+      - SERVER_KEY_PATH=/app/certs/node-3.key
+    volumes:
+      - ./certs:/app/certs:ro
+    deploy:
+      restart_policy:
+        condition: any

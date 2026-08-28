@@ -1,5 +1,5 @@
-const http = require('http');
 const { URL } = require('url');
+const { getTransportModule, getAgent } = require('./transport');
 
 class HeartbeatSender {
   /**
@@ -24,13 +24,16 @@ class HeartbeatSender {
     return new Promise((resolve, reject) => {
       const target = new URL(`${this.coordinatorUrl}/heartbeat`);
       const payload = JSON.stringify({ node_id: this.nodeId });
+      const transport = getTransportModule(this.coordinatorUrl);
+      const agent = getAgent(this.coordinatorUrl.startsWith('https://'));
 
-      const req = http.request({
+      const req = transport.request({
         hostname: target.hostname,
         port: target.port,
         path: target.pathname,
         method: 'POST',
         timeout: 800,
+        agent,
         headers: {
           'Content-Type': 'application/json',
           'Content-Length': Buffer.byteLength(payload)

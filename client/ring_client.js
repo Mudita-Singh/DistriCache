@@ -1,6 +1,6 @@
-const http = require('http');
 const { URL } = require('url');
 const { ConsistentHashRing } = require('../node/ring');
+const { getTransportModule, getAgent } = require('../node/transport');
 
 class RingClient {
   /**
@@ -12,11 +12,15 @@ class RingClient {
   constructor({
     coordinatorUrl = 'http://localhost:4000',
     pollIntervalMs = 5000,
-    vnodesPerNode = 100
+    vnodesPerNode = 100,
+    agent = null
   } = {}) {
     this.coordinatorUrl = coordinatorUrl;
     this.pollIntervalMs = pollIntervalMs;
     this.ring = new ConsistentHashRing({ vnodesPerNode });
+    
+    // Persistent Keep-Alive Agent for socket reuse
+    this.agent = agent || getAgent(coordinatorUrl.startsWith('https://'));
     
     // Map<node_id, { node_id, host, port, url }>
     this.nodesMap = new Map();
@@ -30,11 +34,13 @@ class RingClient {
   _httpGet(urlStr) {
     return new Promise((resolve, reject) => {
       const url = new URL(urlStr);
-      const req = http.request({
+      const transport = getTransportModule(urlStr);
+      const req = transport.request({
         hostname: url.hostname,
         port: url.port,
         path: url.pathname + url.search,
         method: 'GET',
+        agent: this.agent,
         headers: { 'Accept': 'application/json' }
       }, (res) => {
         let data = '';
