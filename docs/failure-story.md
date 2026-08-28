@@ -99,3 +99,21 @@ The 3.5-second gap between node death ($T=0.0\text{s}$) and client topology conv
 
 ### Conclusion
 Setting the failure threshold to **3 consecutive missed heartbeats (3,000ms)** provides an optimal trade-off: complete immunity to transient 1–2 second network blips, paired with rapid sub-4-second convergence during genuine process crashes.
+
+---
+
+## 4. Verified: Node Failure & Recovery Under Docker Swarm
+
+To validate the cluster's fault tolerance beyond unit tests, I deployed DistriCache under Docker Swarm (`docker stack deploy`) and manually killed a running node container to observe real orchestrator behavior.
+
+**Setup**: 5 services running under Swarm — coordinator, node-1, node-2, node-3, redis — each showing `1/1` healthy replicas.
+
+**Test**: `docker kill <node-1 container ID>`
+
+**Observed**:
+1. The killed container was marked `Shutdown` / `Failed`, with exit code 137 (SIGKILL) recorded in Swarm's task history.
+2. Within seconds, Swarm's scheduler detected the mismatch between desired state (1 replica) and actual state (0 running) and automatically created a replacement task — no manual intervention or redeploy required.
+3. The replacement reached `Running` within ~40 seconds.
+4. Coordinator, node-2, node-3, and redis were unaffected throughout — confirming the failure was isolated rather than cascading.
+
+This is orchestrator-level recovery (the container comes back), distinct from the application-level recovery also built into DistriCache: when the replacement node starts, it runs `snapshotLoad()` to restore its last persisted state from disk, then `performNodeRepair()` to pull any keys it's missing from replica peers (using last-write-wins conflict resolution) — all *before* it starts accepting external traffic. Together, these two layers mean a killed node returns both *running* and *data-consistent*.
